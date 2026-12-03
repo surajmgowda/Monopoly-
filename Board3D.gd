@@ -1,1009 +1,1178 @@
 class_name Board3D
 extends Node3D
 
-signal tile_clicked(space_idx: int)
-signal dice_tray_swiped()
+signal tile_clicked(tile_idx: int)
+signal dice_finished(d1: int, d2: int, speed_face: String)
 
-const BOARD_HALF := 6.6
-const CORNER_SIZE := 1.65
-const TILE_W := 1.1
-const TILE_D := 1.65
-const BOARD_Y := 0.0
+const BOARD_HALF: float = 7.6
+const CORNER_SIZE: float = 2.05
+const TILE_W: float = 1.2333
+const TILE_D: float = 2.05
 
+var cam: Camera3D
+var sun: DirectionalLight3D
 var env_node: WorldEnvironment
-var sun_light: DirectionalLight3D
-var cam_pivot: Node3D
-var camera: Camera3D
-
+var world_root: Node3D
 var board_root: Node3D
-var diorama_root: Node3D
+var city_root: Node3D
+var living_root: Node3D
+var home_pedestal: Node3D
 var tokens_root: Node3D
 var buildings_root: Node3D
+var flags_root: Node3D
 var dice_root: Node3D
 
 var tile_positions: Array[Vector3] = []
 var tile_rotations: Array[float] = []
-var owner_bars: Dictionary = {}       # space_idx -> MeshInstance3D
-var building_nodes: Dictionary = {}   # space_idx -> Node3D
-var token_nodes: Dictionary = {}      # player_id -> Node3D
-var animated_props: Array[Dictionary] = []
+var tile_nodes: Array[Node3D] = []
+var token_nodes: Array[Node3D] = []
+var house_nodes: Dictionary = {}
+var flag_nodes: Dictionary = {}
 
-# Dice 3D objects
-var die_1: MeshInstance3D
-var die_2: MeshInstance3D
-var die_speed: MeshInstance3D
+# Animated living world elements
+var ferris_wheel: Node3D
+var blimp_node: Node3D
+var balloon_node: Node3D
+var train_cars: Array[Node3D] = []
+var highway_cars: Array[Node3D] = []
+var cloud_nodes: Array[Node3D] = []
+var water_mat: ShaderMaterial
+var anim_t: float = 0.0
+
+# Dice state
+var die1_node: Node3D
+var die2_node: Node3D
+var speed_die_node: Node3D
 var dice_rolling: bool = false
 var dice_timer: float = 0.0
-var dice_target_rot1: Vector3 = Vector3.ZERO
-var dice_target_rot2: Vector3 = Vector3.ZERO
+var dice_target_v1: int = 1
+var dice_target_v2: int = 1
+var dice_target_speed: String = ""
+var use_speed_die: bool = false
 
-# Camera state
-var cam_preset: int = 0 # 0=Isometric, 1=Low Dramatic, 2=Top-Down
-var cam_yaw: float = 0.62
-var cam_pitch: float = -0.78
-var cam_dist: float = 16.5
-var target_yaw: float = 0.62
-var target_pitch: float = -0.78
-var target_dist: float = 16.5
-var target_focus: Vector3 = Vector3.ZERO
-var lobby_orbit: bool = true
+# Camera modes: "home", "preview", "intro", "overview", "follow"
+var cam_mode: String = "home"
+var cam_pos_target: Vector3 = Vector3(0.0, 18.0, 12.0)
+var cam_look_target: Vector3 = Vector3.ZERO
+var cam_current_look: Vector3 = Vector3.ZERO
+var intro_t: float = 0.0
+var follow_target: Node3D = null
 
-# Touch/Mouse gesture tracking
-var _dragging: bool = false
-var _drag_start: Vector2 = Vector2.ZERO
-var _drag_total: float = 0.0
+var current_theme_idx: int = 0
+var current_location: String = "India"
 
 func _ready() -> void:
 	_setup_lighting_and_camera()
-	_setup_table()
+	world_root = Node3D.new()
+	add_child(world_root)
 	board_root = Node3D.new()
-	add_child(board_root)
-	diorama_root = Node3D.new()
-	add_child(diorama_root)
-	tokens_root = Node3D.new()
-	add_child(tokens_root)
+	world_root.add_child(board_root)
+	city_root = Node3D.new()
+	world_root.add_child(city_root)
+	living_root = Node3D.new()
+	world_root.add_child(living_root)
 	buildings_root = Node3D.new()
-	add_child(buildings_root)
+	world_root.add_child(buildings_root)
+	flags_root = Node3D.new()
+	world_root.add_child(flags_root)
+	tokens_root = Node3D.new()
+	world_root.add_child(tokens_root)
 	dice_root = Node3D.new()
-	add_child(dice_root)
+	world_root.add_child(dice_root)
+	home_pedestal = Node3D.new()
+	add_child(home_pedestal)
+
 	_compute_tile_layout()
-	_build_dice("kintsugi_gold")
+	build_world(0, "India")
+	build_home_pedestal(0, 0)
+	set_camera_mode("home")
 
 func _setup_lighting_and_camera() -> void:
+	cam = Camera3D.new()
+	cam.fov = 40.0
+	cam.near = 0.1
+	cam.far = 160.0
+	add_child(cam)
+
+	sun = DirectionalLight3D.new()
+	sun.light_energy = 0.85
+	sun.light_color = Color("FFF5E4")
+	sun.rotation_degrees = Vector3(-56.0, 28.0, 0.0)
+	sun.shadow_enabled = true
+	sun.shadow_bias = 0.03
+	sun.shadow_blur = 1.25
+	add_child(sun)
+
+	var fill_light = DirectionalLight3D.new()
+	fill_light.light_energy = 0.22
+	fill_light.light_color = Color("A6CBE8")
+	fill_light.rotation_degrees = Vector3(-38.0, -145.0, 0.0)
+	add_child(fill_light)
+
 	env_node = WorldEnvironment.new()
-	var env := Environment.new()
-	var sky := Sky.new()
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color("#122620")
-	sky_mat.sky_horizon_color = Color("#2F5A4E")
-	sky_mat.ground_bottom_color = Color("#0A1210")
-	sky_mat.ground_horizon_color = Color("#1E332C")
-	sky.sky_material = sky_mat
+	var env = Environment.new()
+	var sky = Sky.new()
+	var hdri_tex: Texture2D = ProceduralArt.get_pbr_tex("sky_sunny.hdr")
+	if hdri_tex != null:
+		var pano = PanoramaSkyMaterial.new()
+		pano.panorama = hdri_tex
+		pano.energy_multiplier = 0.42
+		sky.sky_material = pano
+	else:
+		var sky_mat = ProceduralSkyMaterial.new()
+		sky_mat.sky_top_color = Color("4A8FD6")
+		sky_mat.sky_horizon_color = Color("A8D0EC")
+		sky_mat.ground_bottom_color = Color("528B3C")
+		sky_mat.ground_horizon_color = Color("86B874")
+		sky.sky_material = sky_mat
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.08
-	env.glow_enabled = true
-	env.glow_intensity = 0.45
-	env.glow_bloom = 0.18
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.55
+	env.ambient_light_energy = 0.36
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = 0.84
+	env.glow_enabled = false
 	env_node.environment = env
 	add_child(env_node)
 
-	sun_light = DirectionalLight3D.new()
-	sun_light.rotation_degrees = Vector3(-50, 38, 0)
-	sun_light.light_color = Color("#FFF4DB")
-	sun_light.light_energy = 1.65
-	sun_light.shadow_enabled = true
-	sun_light.shadow_blur = 1.5
-	add_child(sun_light)
-
-	var rim := DirectionalLight3D.new()
-	rim.rotation_degrees = Vector3(-28, -142, 0)
-	rim.light_color = Color("#A7F3D0")
-	rim.light_energy = 0.42
-	add_child(rim)
-
-	cam_pivot = Node3D.new()
-	add_child(cam_pivot)
-	camera = Camera3D.new()
-	camera.fov = 42.0
-	camera.near = 0.2
-	camera.far = 120.0
-	cam_pivot.add_child(camera)
-	_apply_camera_transform(1.0)
-
-func _setup_table() -> void:
-	var table := MeshInstance3D.new()
-	var box := BoxMesh.new()
-	box.size = Vector3(38.0, 0.8, 38.0)
-	table.mesh = box
-	table.position = Vector3(0, -0.58, 0)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color("#1E1815")
-	mat.roughness = 0.65
-	mat.metallic = 0.08
-	table.material_override = mat
-	add_child(table)
-
 func _compute_tile_layout() -> void:
-	tile_positions.resize(40)
-	tile_rotations.resize(40)
-	var edge := 5.775
-	# Bottom row: 0 (GO, bottom-right) -> 10 (Jail, bottom-left)
-	tile_positions[0] = Vector3(edge, 0.02, edge)
-	tile_rotations[0] = 0.0
-	for i in range(1, 10):
-		var x := edge - CORNER_SIZE * 0.5 - TILE_W * 0.5 - float(i - 1) * TILE_W
-		tile_positions[i] = Vector3(x, 0.02, edge)
-		tile_rotations[i] = 0.0
-	# Left column: 10 (bottom-left) -> 20 (Free Parking, top-left)
-	tile_positions[10] = Vector3(-edge, 0.02, edge)
-	tile_rotations[10] = -PI * 0.5
-	for i in range(11, 20):
-		var z := edge - CORNER_SIZE * 0.5 - TILE_W * 0.5 - float(i - 11) * TILE_W
-		tile_positions[i] = Vector3(-edge, 0.02, z)
-		tile_rotations[i] = -PI * 0.5
-	# Top row: 20 (top-left) -> 30 (Go To Jail, top-right)
-	tile_positions[20] = Vector3(-edge, 0.02, -edge)
-	tile_rotations[20] = PI
-	for i in range(21, 30):
-		var x := -edge + CORNER_SIZE * 0.5 + TILE_W * 0.5 + float(i - 21) * TILE_W
-		tile_positions[i] = Vector3(x, 0.02, -edge)
-		tile_rotations[i] = PI
-	# Right column: 30 (top-right) -> 39 (Boardwalk, above GO)
-	tile_positions[30] = Vector3(edge, 0.02, -edge)
-	tile_rotations[30] = PI * 0.5
-	for i in range(31, 40):
-		var z := -edge + CORNER_SIZE * 0.5 + TILE_W * 0.5 + float(i - 31) * TILE_W
-		tile_positions[i] = Vector3(edge, 0.02, z)
-		tile_rotations[i] = PI * 0.5
-
-func load_world_map(map_id: String, spaces: Array[Dictionary]) -> void:
-	for c in board_root.get_children():
-		c.queue_free()
-	for c in diorama_root.get_children():
-		c.queue_free()
-	for c in buildings_root.get_children():
-		c.queue_free()
-	owner_bars.clear()
-	building_nodes.clear()
-	animated_props.clear()
-
-	var m := WorldMaps.get_map(map_id)
-	var board_col: Color = m["board_color"]
-	var cur: String = m["currency"]
-
-	# Update sky & sun mood to match world map
-	var sky_mat: ProceduralSkyMaterial = env_node.environment.sky.sky_material
-	sky_mat.sky_top_color = m["sky_top"]
-	sky_mat.sky_horizon_color = m["sky_horizon"]
-	sun_light.light_color = m["sun_color"]
-
-	# Outer luxury wooden/gold-trimmed board bezel
-	var frame := _make_box(Vector3(13.6, 0.32, 13.6), Color("#132A20"), 0.35, 0.15)
-	frame.position = Vector3(0, -0.17, 0)
-	board_root.add_child(frame)
-
-	var gold_trim := _make_box(Vector3(13.32, 0.34, 13.32), Color("#D4AF37"), 0.22, 0.78)
-	gold_trim.position = Vector3(0, -0.165, 0)
-	board_root.add_child(gold_trim)
-
-	# Matte Hasbro board base surface
-	var base := _make_box(Vector3(13.18, 0.35, 13.18), board_col, 0.82, 0.02)
-	base.position = Vector3(0, -0.16, 0)
-	board_root.add_child(base)
-
-	# Build 40 individual crisp tiles
+	tile_positions.clear()
+	tile_rotations.clear()
+	var edge: float = BOARD_HALF - TILE_D * 0.5
 	for i in range(40):
-		var sp := spaces[i]
-		var is_corner := (i % 10 == 0)
-		var tile := Node3D.new()
-		tile.position = tile_positions[i]
-		tile.rotation.y = tile_rotations[i]
-		board_root.add_child(tile)
-
-		var w := CORNER_SIZE - 0.04 if is_corner else TILE_W - 0.04
-		var d := CORNER_SIZE - 0.04 if is_corner else TILE_D - 0.04
-		var tile_mesh := _make_box(Vector3(w, 0.03, d), board_col.lightened(0.06), 0.78, 0.0)
-		tile.add_child(tile_mesh)
-
-		# Subtle dark hairline border
-		var border := _make_box(Vector3(w + 0.03, 0.024, d + 0.03), Color("#1F3329"), 0.9, 0.0)
-		tile.add_child(border)
-
-		# Colored Pantone band for properties
-		if sp["type"] == "property":
-			var band := _make_box(Vector3(w - 0.02, 0.036, 0.34), sp["color"], 0.35, 0.08)
-			band.position = Vector3(0, 0.005, -d * 0.5 + 0.19)
-			tile.add_child(band)
-		elif sp["type"] == "railroad":
-			var rband := _make_box(Vector3(w - 0.02, 0.036, 0.24), Color("#1E293B"), 0.35, 0.35)
-			rband.position = Vector3(0, 0.005, -d * 0.5 + 0.14)
-			tile.add_child(rband)
-		elif sp["type"] == "utility":
-			var uband := _make_box(Vector3(w - 0.02, 0.036, 0.24), Color("#0284C7"), 0.35, 0.25)
-			uband.position = Vector3(0, 0.005, -d * 0.5 + 0.14)
-			tile.add_child(uband)
-		elif sp["type"] == "chance":
-			var cband := _make_box(Vector3(w - 0.02, 0.036, 0.22), Color("#EA580C"), 0.4, 0.1)
-			cband.position = Vector3(0, 0.005, -d * 0.5 + 0.13)
-			tile.add_child(cband)
-		elif sp["type"] == "chest":
-			var chband := _make_box(Vector3(w - 0.02, 0.036, 0.22), Color("#2563EB"), 0.4, 0.1)
-			chband.position = Vector3(0, 0.005, -d * 0.5 + 0.13)
-			tile.add_child(chband)
-		elif is_corner:
-			var c_col := Color("#DC2626") if i == 0 else (Color("#F59E0B") if i == 10 else (Color("#16A34A") if i == 20 else Color("#1E3A8A")))
-			var cstrip := _make_box(Vector3(w - 0.06, 0.036, 0.24), c_col, 0.4, 0.1)
-			cstrip.position = Vector3(0, 0.005, -d * 0.5 + 0.16)
-			tile.add_child(cstrip)
-
-		# Crisp Label3D street name & price
-		var lbl := Label3D.new()
-		lbl.text = _short_name(sp["name"], 14)
-		lbl.font_size = 24 if is_corner else 17
-		lbl.pixel_size = 0.0052
-		lbl.modulate = Color("#0F172A")
-		lbl.outline_size = 0
-		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-		lbl.width = 240.0 if is_corner else 185.0
-		lbl.rotation_degrees = Vector3(-90, 0, 0)
-		lbl.position = Vector3(0, 0.026, 0.06 if not is_corner else 0.0)
-		tile.add_child(lbl)
-
-		if sp.has("price") or sp.has("amount"):
-			var p_lbl := Label3D.new()
-			var val: int = sp.get("price", sp.get("amount", 0))
-			p_lbl.text = "%s%d" % [cur, val]
-			p_lbl.font_size = 18
-			p_lbl.pixel_size = 0.005
-			p_lbl.modulate = Color("#0F5132")
-			p_lbl.outline_size = 0
-			p_lbl.rotation_degrees = Vector3(-90, 0, 0)
-			p_lbl.position = Vector3(0, 0.026, d * 0.5 - 0.22)
-			tile.add_child(p_lbl)
-
-		# Ownership ribbon bar (hidden until owned)
-		if sp["type"] in ["property", "railroad", "utility"]:
-			var obar := _make_box(Vector3(w - 0.08, 0.05, 0.12), Color("#FFFFFF"), 0.25, 0.2)
-			obar.position = Vector3(0, 0.012, d * 0.5 - 0.08)
-			obar.visible = false
-			tile.add_child(obar)
-			owner_bars[i] = obar
-
-	# Build unique 3D centerpiece diorama for this world map
-	_build_diorama(m["diorama"])
-
-func _short_name(s: String, max_len: int) -> String:
-	if s.length() <= max_len:
-		return s
-	return s.substr(0, max_len - 1) + "."
-
-# ---------------------------------------------------------------------------
-# 12 Unique Animated 3D Centerpiece Dioramas
-# ---------------------------------------------------------------------------
-func _build_diorama(theme: String) -> void:
-	# Elevated diorama plinth inside the 40-space perimeter
-	var plinth := _make_box(Vector3(9.35, 0.22, 9.35), Color("#264638"), 0.72, 0.05)
-	plinth.position = Vector3(0, 0.08, 0)
-	diorama_root.add_child(plinth)
-
-	# Perimeter miniature railway/road loop around the diorama
-	var road := _make_box(Vector3(8.9, 0.24, 8.9), Color("#334155"), 0.85, 0.05)
-	road.position = Vector3(0, 0.085, 0)
-	diorama_root.add_child(road)
-
-	var inner_ground_col := Color("#3F7A4C")
-	if theme in ["dubai", "cairo"]:
-		inner_ground_col = Color("#D6B67C")
-	elif theme in ["sydney", "mumbai"]:
-		inner_ground_col = Color("#2C788E")
-	elif theme == "seoul":
-		inner_ground_col = Color("#1E293B")
-	elif theme == "tokyo":
-		inner_ground_col = Color("#4B7F5A")
-
-	var inner := _make_box(Vector3(8.0, 0.26, 8.0), inner_ground_col, 0.75, 0.05)
-	inner.position = Vector3(0, 0.09, 0)
-	diorama_root.add_child(inner)
-
-	# Animated perimeter vehicle (train / bus / taxi / ferry)
-	var mover := Node3D.new()
-	diorama_root.add_child(mover)
-	var car_col := Color("#DC2626")
-	if theme == "new_york":
-		car_col = Color("#FACC15")
-	elif theme == "tokyo":
-		car_col = Color("#F8FAFC")
-	elif theme == "sydney":
-		car_col = Color("#10B981")
-	var car_body := _make_box(Vector3(0.55, 0.26, 0.28), car_col, 0.25, 0.25)
-	car_body.position = Vector3(0, 0.34, 0)
-	mover.add_child(car_body)
-	animated_props.append({"type": "perimeter_loop", "node": mover, "t": 0.0, "speed": 0.42, "radius": 4.22})
-
-	# Theme-specific centerpiece architecture
-	if theme == "paris":
-		_diorama_paris()
-	elif theme == "london":
-		_diorama_london()
-	elif theme == "tokyo":
-		_diorama_tokyo()
-	elif theme == "mumbai":
-		_diorama_mumbai()
-	elif theme == "new_york":
-		_diorama_new_york()
-	elif theme == "rome":
-		_diorama_rome()
-	elif theme == "seoul":
-		_diorama_seoul()
-	elif theme == "sydney":
-		_diorama_sydney()
-	elif theme == "dubai":
-		_diorama_dubai()
-	elif theme == "cairo":
-		_diorama_cairo()
-	elif theme == "world_tour":
-		_diorama_world_tour()
-	else:
-		_diorama_atlantic_city()
-
-func _diorama_atlantic_city() -> void:
-	# Art Deco Boardwalk & Spinning Ferris Wheel
-	var wheel_base := _make_box(Vector3(2.2, 0.3, 1.4), Color("#8B5A2B"), 0.8, 0.0)
-	wheel_base.position = Vector3(0, 0.3, 0)
-	diorama_root.add_child(wheel_base)
-	var wheel := Node3D.new()
-	wheel.position = Vector3(0, 1.85, 0)
-	diorama_root.add_child(wheel)
-	var rim := MeshInstance3D.new()
-	var torus := TorusMesh.new()
-	torus.inner_radius = 1.1
-	torus.outer_radius = 1.28
-	rim.mesh = torus
-	rim.rotation_degrees = Vector3(90, 0, 0)
-	rim.material_override = _mat(Color("#F59E0B"), 0.25, 0.65)
-	wheel.add_child(rim)
-	for k in range(8):
-		var a := float(k) * TAU / 8.0
-		var pod := _make_box(Vector3(0.24, 0.24, 0.24), WorldMaps.GROUP_COLORS[k], 0.3, 0.1)
-		pod.position = Vector3(cos(a) * 1.18, sin(a) * 1.18, 0)
-		wheel.add_child(pod)
-	animated_props.append({"type": "spin_z", "node": wheel, "speed": 0.6})
-	_scatter_city_blocks(Color("#E2E8F0"), Color("#3B82F6"), 10)
-
-func _diorama_paris() -> void:
-	# Tapered Eiffel Tower with glowing golden beacon
-	var col := Color("#785A3A")
-	var t1 := _make_box(Vector3(1.5, 0.9, 1.5), col, 0.45, 0.55)
-	t1.position = Vector3(0, 0.65, 0)
-	diorama_root.add_child(t1)
-	var t2 := _make_box(Vector3(0.95, 1.1, 0.95), col, 0.42, 0.58)
-	t2.position = Vector3(0, 1.6, 0)
-	diorama_root.add_child(t2)
-	var t3 := _make_cyl(0.08, 0.42, 1.7, col, 0.35, 0.65)
-	t3.position = Vector3(0, 2.95, 0)
-	diorama_root.add_child(t3)
-	var beacon := _make_sphere(0.16, Color("#FDE047"), 0.1, 0.2, true)
-	beacon.position = Vector3(0, 3.85, 0)
-	diorama_root.add_child(beacon)
-	animated_props.append({"type": "pulse", "node": beacon, "t": 0.0})
-	_scatter_city_blocks(Color("#EFE6D5"), Color("#475569"), 10)
-
-func _diorama_london() -> void:
-	# Big Ben Clock Tower with illuminated clock faces
-	var tower := _make_box(Vector3(1.05, 2.8, 1.05), Color("#B89F7A"), 0.6, 0.15)
-	tower.position = Vector3(0, 1.6, 0)
-	diorama_root.add_child(tower)
-	var dial := _make_box(Vector3(1.12, 0.55, 1.12), Color("#FEF3C7"), 0.2, 0.1, true)
-	dial.position = Vector3(0, 2.65, 0)
-	diorama_root.add_child(dial)
-	var spire := _make_cyl(0.04, 0.62, 1.1, Color("#334155"), 0.4, 0.5)
-	spire.position = Vector3(0, 3.55, 0)
-	diorama_root.add_child(spire)
-	_scatter_city_blocks(Color("#7C3F36"), Color("#334155"), 10)
-
-func _diorama_tokyo() -> void:
-	# 4-Tier Crimson Pagoda + Sakura Trees
-	for tier in range(4):
-		var s := 1.45 - float(tier) * 0.24
-		var y := 0.55 + float(tier) * 0.62
-		var body := _make_box(Vector3(s * 0.68, 0.46, s * 0.68), Color("#991B1B"), 0.45, 0.1)
-		body.position = Vector3(0, y, 0)
-		diorama_root.add_child(body)
-		var roof := _make_box(Vector3(s, 0.14, s), Color("#1E293B"), 0.4, 0.2)
-		roof.position = Vector3(0, y + 0.28, 0)
-		diorama_root.add_child(roof)
-	var finial := _make_cyl(0.04, 0.08, 0.7, Color("#F59E0B"), 0.2, 0.8)
-	finial.position = Vector3(0, 3.25, 0)
-	diorama_root.add_child(finial)
-	# Floating pink Sakura canopies
-	for pos in [Vector3(-2.3, 0.9, -2.1), Vector3(2.4, 0.95, -1.9), Vector3(-2.1, 0.85, 2.3), Vector3(2.2, 0.9, 2.1)]:
-		var trunk := _make_cyl(0.09, 0.12, 0.8, Color("#5C4033"), 0.85, 0.0)
-		trunk.position = Vector3(pos.x, 0.55, pos.z)
-		diorama_root.add_child(trunk)
-		var blossom := _make_sphere(0.62, Color("#F9A8D4"), 0.6, 0.05)
-		blossom.position = pos + Vector3(0, 0.25, 0)
-		diorama_root.add_child(blossom)
-		animated_props.append({"type": "bob", "node": blossom, "base_y": blossom.position.y, "t": pos.x})
-
-func _diorama_mumbai() -> void:
-	# Gateway of India Arch + Taj Palace Dome + Coastal Sea
-	var left_p := _make_box(Vector3(0.55, 1.75, 0.85), Color("#C69C6D"), 0.65, 0.08)
-	left_p.position = Vector3(-0.75, 1.05, 0.4)
-	diorama_root.add_child(left_p)
-	var right_p := _make_box(Vector3(0.55, 1.75, 0.85), Color("#C69C6D"), 0.65, 0.08)
-	right_p.position = Vector3(0.75, 1.05, 0.4)
-	diorama_root.add_child(right_p)
-	var top_arch := _make_box(Vector3(2.15, 0.6, 0.9), Color("#D4AF7A"), 0.58, 0.12)
-	top_arch.position = Vector3(0, 2.1, 0.4)
-	diorama_root.add_child(top_arch)
-	var dome := _make_sphere(0.55, Color("#B91C1C"), 0.35, 0.25)
-	dome.position = Vector3(0, 2.55, -1.5)
-	diorama_root.add_child(dome)
-	var palace := _make_box(Vector3(2.8, 1.35, 1.1), Color("#F3E5D0"), 0.55, 0.1)
-	palace.position = Vector3(0, 0.88, -1.5)
-	diorama_root.add_child(palace)
-	_scatter_city_blocks(Color("#E5D5C0"), Color("#D97706"), 6)
-
-func _diorama_new_york() -> void:
-	# Stepped Empire State Tower + Central Park
-	var b1 := _make_box(Vector3(1.5, 1.2, 1.3), Color("#94A3B8"), 0.35, 0.5)
-	b1.position = Vector3(0, 0.8, 0)
-	diorama_root.add_child(b1)
-	var b2 := _make_box(Vector3(1.0, 1.5, 0.9), Color("#CBD5E1"), 0.3, 0.6)
-	b2.position = Vector3(0, 2.1, 0)
-	diorama_root.add_child(b2)
-	var spire := _make_cyl(0.05, 0.18, 1.3, Color("#F8FAFC"), 0.2, 0.8, true)
-	spire.position = Vector3(0, 3.45, 0)
-	diorama_root.add_child(spire)
-	_scatter_city_blocks(Color("#64748B"), Color("#38BDF8"), 12)
-
-func _diorama_rome() -> void:
-	# Circular Tiered Colosseum + Cypress Trees
-	var ring1 := MeshInstance3D.new()
-	var t1 := TorusMesh.new()
-	t1.inner_radius = 1.25
-	t1.outer_radius = 1.75
-	ring1.mesh = t1
-	ring1.position = Vector3(0, 0.65, 0)
-	ring1.material_override = _mat(Color("#D6C3A5"), 0.72, 0.05)
-	diorama_root.add_child(ring1)
-	var ring2 := MeshInstance3D.new()
-	var t2 := TorusMesh.new()
-	t2.inner_radius = 1.28
-	t2.outer_radius = 1.72
-	ring2.mesh = t2
-	ring2.position = Vector3(0, 1.15, 0)
-	ring2.material_override = _mat(Color("#E5D5BA"), 0.68, 0.05)
-	diorama_root.add_child(ring2)
-	for pos in [Vector3(-2.5, 0.9, -2.2), Vector3(2.5, 0.9, -2.2), Vector3(-2.4, 0.9, 2.3), Vector3(2.4, 0.9, 2.3)]:
-		var cyp := _make_cyl(0.06, 0.26, 1.35, Color("#14532D"), 0.85, 0.0)
-		cyp.position = pos
-		diorama_root.add_child(cyp)
-
-func _diorama_seoul() -> void:
-	# N Seoul Tower with glowing neon observation deck
-	var hill := _make_cyl(1.4, 2.2, 0.55, Color("#1E3A2F"), 0.8, 0.0)
-	hill.position = Vector3(0, 0.45, 0)
-	diorama_root.add_child(hill)
-	var shaft := _make_cyl(0.18, 0.24, 2.2, Color("#E2E8F0"), 0.3, 0.5)
-	shaft.position = Vector3(0, 1.8, 0)
-	diorama_root.add_child(shaft)
-	var pod := _make_cyl(0.65, 0.55, 0.48, Color("#38BDF8"), 0.15, 0.4, true)
-	pod.position = Vector3(0, 2.65, 0)
-	diorama_root.add_child(pod)
-	animated_props.append({"type": "spin_y", "node": pod, "speed": 0.9})
-	_scatter_city_blocks(Color("#1E293B"), Color("#EC4899"), 10)
-
-func _diorama_sydney() -> void:
-	# Sculpted White Opera House Sails on Harbour
-	var base := _make_box(Vector3(3.4, 0.32, 2.2), Color("#E2E8F0"), 0.5, 0.1)
-	base.position = Vector3(0, 0.35, 0)
-	diorama_root.add_child(base)
-	for idx in range(3):
-		var sail := _make_cyl(0.05, 0.72 - idx * 0.1, 1.6 - idx * 0.25, Color("#F8FAFC"), 0.22, 0.12)
-		sail.position = Vector3(-0.9 + idx * 0.9, 1.15 - idx * 0.1, 0)
-		sail.rotation_degrees = Vector3(0, 0, -18)
-		diorama_root.add_child(sail)
-	_scatter_city_blocks(Color("#CBD5E1"), Color("#0EA5E9"), 6)
-
-func _diorama_dubai() -> void:
-	# Stepped Burj Spire + Glowing Fountain Ring
-	for step in range(5):
-		var w := 1.25 - step * 0.22
-		var h := 0.72
-		var seg := _make_cyl(w * 0.45, w * 0.52, h, Color("#E2E8F0"), 0.14, 0.85)
-		seg.position = Vector3(0, 0.55 + step * 0.68, 0)
-		diorama_root.add_child(seg)
-	var tip := _make_cyl(0.02, 0.08, 1.0, Color("#FDE68A"), 0.1, 0.9, true)
-	tip.position = Vector3(0, 4.1, 0)
-	diorama_root.add_child(tip)
-	var pool := _make_cyl(1.8, 1.8, 0.1, Color("#0EA5E9"), 0.1, 0.3, true)
-	pool.position = Vector3(0, 0.26, 0)
-	diorama_root.add_child(pool)
-	_scatter_city_blocks(Color("#CBD5E1"), Color("#F59E0B"), 8)
-
-func _diorama_cairo() -> void:
-	# Three Golden Great Pyramids
-	var p1 := _make_cyl(0.02, 1.7, 1.95, Color("#D4A359"), 0.78, 0.08)
-	p1.mesh.radial_segments = 4
-	p1.position = Vector3(0, 1.15, -0.3)
-	p1.rotation_degrees = Vector3(0, 45, 0)
-	diorama_root.add_child(p1)
-	var p2 := _make_cyl(0.02, 1.15, 1.35, Color("#C6934B"), 0.78, 0.08)
-	p2.mesh.radial_segments = 4
-	p2.position = Vector3(-1.85, 0.85, 1.2)
-	p2.rotation_degrees = Vector3(0, 45, 0)
-	diorama_root.add_child(p2)
-	var p3 := _make_cyl(0.02, 0.85, 0.95, Color("#DFB46E"), 0.78, 0.08)
-	p3.mesh.radial_segments = 4
-	p3.position = Vector3(1.75, 0.68, 1.35)
-	p3.rotation_degrees = Vector3(0, 45, 0)
-	diorama_root.add_child(p3)
-
-func _diorama_world_tour() -> void:
-	# Rotating Golden Globe Monument + Mini World Wonders
-	var ped := _make_cyl(0.8, 1.1, 0.7, Color("#0F5132"), 0.3, 0.3)
-	ped.position = Vector3(0, 0.55, 0)
-	diorama_root.add_child(ped)
-	var globe_pivot := Node3D.new()
-	globe_pivot.position = Vector3(0, 1.95, 0)
-	diorama_root.add_child(globe_pivot)
-	var globe := _make_sphere(1.05, Color("#0EA5E9"), 0.25, 0.35)
-	globe_pivot.add_child(globe)
-	var ring := MeshInstance3D.new()
-	var t := TorusMesh.new()
-	t.inner_radius = 1.25
-	t.outer_radius = 1.36
-	ring.mesh = t
-	ring.rotation_degrees = Vector3(68, 0, 18)
-	ring.material_override = _mat(Color("#F59E0B"), 0.16, 0.88)
-	globe_pivot.add_child(ring)
-	animated_props.append({"type": "spin_y", "node": globe_pivot, "speed": 0.55})
-	_scatter_city_blocks(Color("#E2E8F0"), Color("#F59E0B"), 8)
-
-func _scatter_city_blocks(wall_col: Color, accent_col: Color, count: int) -> void:
-	var slots := [
-		Vector3(-2.8, 0, -2.6), Vector3(2.8, 0, -2.6), Vector3(-2.8, 0, 2.6), Vector3(2.8, 0, 2.6),
-		Vector3(-2.9, 0, 0.0), Vector3(2.9, 0, 0.0), Vector3(0.0, 0, -2.9), Vector3(0.0, 0, 2.9),
-		Vector3(-1.8, 0, -2.7), Vector3(1.8, 0, -2.7), Vector3(-1.8, 0, 2.7), Vector3(1.8, 0, 2.7),
-	]
-	for i in range(mini(count, slots.size())):
-		var h := 0.65 + float((i * 37) % 10) * 0.11
-		var b := _make_box(Vector3(0.68, h, 0.68), wall_col, 0.52, 0.18)
-		b.position = Vector3(slots[i].x, 0.22 + h * 0.5, slots[i].z)
-		diorama_root.add_child(b)
-		var cap := _make_box(Vector3(0.72, 0.1, 0.72), accent_col, 0.35, 0.25)
-		cap.position = Vector3(slots[i].x, 0.22 + h + 0.05, slots[i].z)
-		diorama_root.add_child(cap)
-
-# ---------------------------------------------------------------------------
-# 15 Multi-Part Sculpted 3D Miniature Tokens
-# ---------------------------------------------------------------------------
-func spawn_tokens(players: Array[Dictionary]) -> void:
-	for c in tokens_root.get_children():
-		c.queue_free()
-	token_nodes.clear()
-	for p in players:
-		var node := _build_token_node(p["token"], p["color"])
-		tokens_root.add_child(node)
-		token_nodes[p["id"]] = node
-		place_token_instant(p["id"], p["pos"], players.size())
-
-func _build_token_node(token_id: String, player_color: Color) -> Node3D:
-	var root := Node3D.new()
-	var t_info := WorldMaps.TOKENS[0]
-	for t in WorldMaps.TOKENS:
-		if t["id"] == token_id:
-			t_info = t
-			break
-	var metal: Color = t_info["metal"]
-	var rough: float = t_info["rough"]
-
-	# Colored base ring so players can instantly tell whose token is whose
-	var base := _make_cyl(0.28, 0.31, 0.07, player_color, 0.3, 0.35)
-	base.position = Vector3(0, 0.04, 0)
-	root.add_child(base)
-
-	if token_id == "top_hat":
-		var brim := _make_cyl(0.27, 0.27, 0.05, metal, rough, 0.85)
-		brim.position = Vector3(0, 0.11, 0)
-		root.add_child(brim)
-		var crown := _make_cyl(0.18, 0.16, 0.34, metal, rough, 0.85)
-		crown.position = Vector3(0, 0.29, 0)
-		root.add_child(crown)
-	elif token_id == "race_car":
-		var body := _make_box(Vector3(0.24, 0.14, 0.48), metal, rough, 0.88)
-		body.position = Vector3(0, 0.18, 0)
-		root.add_child(body)
-		var cab := _make_box(Vector3(0.18, 0.12, 0.22), metal, rough, 0.88)
-		cab.position = Vector3(0, 0.29, -0.04)
-		root.add_child(cab)
-	elif token_id == "battleship":
-		var hull := _make_box(Vector3(0.2, 0.14, 0.54), metal, rough, 0.82)
-		hull.position = Vector3(0, 0.16, 0)
-		root.add_child(hull)
-		var bridge := _make_box(Vector3(0.14, 0.22, 0.18), metal, rough, 0.82)
-		bridge.position = Vector3(0, 0.30, -0.02)
-		root.add_child(bridge)
-	elif token_id == "crown":
-		var ring := _make_cyl(0.22, 0.18, 0.24, metal, rough, 0.92)
-		ring.position = Vector3(0, 0.22, 0)
-		root.add_child(ring)
-		var gem := _make_sphere(0.1, Color("#DC2626"), 0.12, 0.3)
-		gem.position = Vector3(0, 0.36, 0)
-		root.add_child(gem)
-	elif token_id == "jetliner":
-		var fuse := _make_cyl(0.08, 0.09, 0.5, metal, rough, 0.88)
-		fuse.rotation_degrees = Vector3(90, 0, 0)
-		fuse.position = Vector3(0, 0.24, 0)
-		root.add_child(fuse)
-		var wings := _make_box(Vector3(0.52, 0.04, 0.16), metal, rough, 0.88)
-		wings.position = Vector3(0, 0.24, 0.02)
-		root.add_child(wings)
-	elif token_id == "globe":
-		var g := _make_sphere(0.21, metal, rough, 0.92)
-		g.position = Vector3(0, 0.29, 0)
-		root.add_child(g)
-	elif token_id == "pagoda" or token_id == "eiffel":
-		var sp := _make_cyl(0.04, 0.22, 0.48, metal, rough, 0.86)
-		sp.position = Vector3(0, 0.32, 0)
-		root.add_child(sp)
-	else:
-		# Sculpted figurine silhouette (Scottie, Boot, Thimble, Iron, Wheelbarrow, Anchor, Elephant)
-		var torso := _make_box(Vector3(0.22, 0.22, 0.34), metal, rough, 0.86)
-		torso.position = Vector3(0, 0.21, 0)
-		root.add_child(torso)
-		var head := _make_sphere(0.12, metal, rough, 0.86)
-		head.position = Vector3(0, 0.34, 0.12)
-		root.add_child(head)
-	return root
-
-func _slot_offset(pid: int) -> Vector3:
-	var offsets := [
-		Vector3(-0.26, 0, -0.22), Vector3(0.26, 0, -0.22),
-		Vector3(-0.26, 0, 0.22), Vector3(0.26, 0, 0.22),
-		Vector3(0.0, 0, -0.32), Vector3(0.0, 0, 0.32),
-	]
-	return offsets[pid % offsets.size()]
-
-func place_token_instant(pid: int, space_idx: int, _total_players: int = 4) -> void:
-	if not token_nodes.has(pid):
-		return
-	var node: Node3D = token_nodes[pid]
-	node.position = tile_positions[space_idx] + _slot_offset(pid) + Vector3(0, 0.03, 0)
-
-func animate_token_hops(pid: int, from_idx: int, to_idx: int, on_done: Callable) -> void:
-	if not token_nodes.has(pid):
-		on_done.call()
-		return
-	var node: Node3D = token_nodes[pid]
-	var steps := (to_idx - from_idx + 40) % 40
-	if steps == 0:
-		place_token_instant(pid, to_idx)
-		on_done.call()
-		return
-	if steps > 15:
-		# Teleport arc (e.g. Go to Jail or Advance card)
-		var dest := tile_positions[to_idx] + _slot_offset(pid) + Vector3(0, 0.03, 0)
-		var tw := create_tween()
-		tw.tween_property(node, "position", dest + Vector3(0, 1.8, 0), 0.22).set_ease(Tween.EASE_OUT)
-		tw.tween_property(node, "position", dest, 0.22).set_ease(Tween.EASE_IN)
-		tw.tween_callback(func():
-			AudioSFX.play("token_hop", 15)
-			on_done.call()
-		)
-		return
-	var tw := create_tween()
-	var cur := from_idx
-	for _s in range(steps):
-		cur = (cur + 1) % 40
-		var dest := tile_positions[cur] + _slot_offset(pid) + Vector3(0, 0.03, 0)
-		var mid := (node.position + dest) * 0.5 + Vector3(0, 0.55, 0)
-		tw.tween_property(node, "position", mid, 0.08).set_ease(Tween.EASE_OUT)
-		tw.tween_property(node, "position", dest, 0.08).set_ease(Tween.EASE_IN)
-		tw.tween_callback(func(): AudioSFX.play("token_hop", 8))
-	tw.tween_callback(on_done)
-
-# ---------------------------------------------------------------------------
-# Ownership Bars & 3D Gabled Green Houses / Red Hotels
-# ---------------------------------------------------------------------------
-func sync_ownership_and_buildings(rules: GameRules) -> void:
-	for idx in owner_bars.keys():
-		var bar: MeshInstance3D = owner_bars[idx]
-		if rules.ownership.has(idx):
-			var pid: int = rules.ownership[idx]
-			var col: Color = rules.players[pid]["color"]
-			if rules.mortgaged.get(idx, false):
-				col = col.darkened(0.6)
-			bar.material_override = _mat(col, 0.3, 0.25)
-			bar.visible = true
+		var pos: Vector3 = Vector3.ZERO
+		var rot_y: float = 0.0
+		if i == 0:
+			pos = Vector3(edge, 0.0, edge)
+			rot_y = 0.0
+		elif i < 10:
+			var step: float = float(i)
+			pos = Vector3(BOARD_HALF - CORNER_SIZE - (step - 0.5) * TILE_W, 0.0, edge)
+			rot_y = 0.0
+		elif i == 10:
+			pos = Vector3(-edge, 0.0, edge)
+			rot_y = 0.0
+		elif i < 20:
+			var step: float = float(i - 10)
+			pos = Vector3(-edge, 0.0, BOARD_HALF - CORNER_SIZE - (step - 0.5) * TILE_W)
+			rot_y = -PI * 0.5
+		elif i == 20:
+			pos = Vector3(-edge, 0.0, -edge)
+			rot_y = PI
+		elif i < 30:
+			var step: float = float(i - 20)
+			pos = Vector3(-BOARD_HALF + CORNER_SIZE + (step - 0.5) * TILE_W, 0.0, -edge)
+			rot_y = PI
+		elif i == 30:
+			pos = Vector3(edge, 0.0, -edge)
+			rot_y = PI * 0.5
 		else:
-			bar.visible = false
+			var step: float = float(i - 30)
+			pos = Vector3(edge, 0.0, -BOARD_HALF + CORNER_SIZE + (step - 0.5) * TILE_W)
+			rot_y = PI * 0.5
+		tile_positions.append(pos)
+		tile_rotations.append(rot_y)
 
-	# Rebuild buildings cleanly
-	for c in buildings_root.get_children():
-		c.queue_free()
-	building_nodes.clear()
-	for idx in rules.houses.keys():
-		var h: int = rules.houses[idx]
-		if h <= 0:
-			continue
-		var holder := Node3D.new()
-		holder.position = tile_positions[idx]
-		holder.rotation.y = tile_rotations[idx]
-		buildings_root.add_child(holder)
-		if h == 5:
-			var hotel := _make_gabled_building(Vector3(0.42, 0.34, 0.28), Color("#DC2626"))
-			hotel.position = Vector3(0, 0.04, -TILE_D * 0.5 + 0.19)
-			holder.add_child(hotel)
-		else:
-			for k in range(h):
-				var hx := -0.33 + float(k) * 0.22
-				var house := _make_gabled_building(Vector3(0.18, 0.20, 0.18), Color("#16A34A"))
-				house.position = Vector3(hx, 0.04, -TILE_D * 0.5 + 0.19)
-				holder.add_child(house)
-		building_nodes[idx] = holder
+func _clear_node(n: Node) -> void:
+	for ch in n.get_children():
+		ch.queue_free()
 
-func _make_gabled_building(sz: Vector3, col: Color) -> Node3D:
-	var n := Node3D.new()
-	var body := _make_box(sz, col, 0.32, 0.12)
-	body.position = Vector3(0, sz.y * 0.5, 0)
-	n.add_child(body)
-	var roof := _make_cyl(0.02, sz.x * 0.72, sz.y * 0.55, col.darkened(0.15), 0.35, 0.1)
-	roof.mesh.radial_segments = 4
-	roof.rotation_degrees = Vector3(0, 45, 0)
-	roof.position = Vector3(0, sz.y + sz.y * 0.25, 0)
-	n.add_child(roof)
-	return n
-
-# ---------------------------------------------------------------------------
-# 15 PBR Dice Skins & 3D Tumble Roll
-# ---------------------------------------------------------------------------
-func _build_dice(skin_id: String) -> void:
-	for c in dice_root.get_children():
-		c.queue_free()
-	var skin := WorldMaps.DICE_SKINS[0]
-	for s in WorldMaps.DICE_SKINS:
-		if s["id"] == skin_id:
-			skin = s
-			break
-	var mat := _make_dice_material(skin)
-	var bmesh := BoxMesh.new()
-	bmesh.size = Vector3(0.62, 0.62, 0.62)
-
-	die_1 = MeshInstance3D.new()
-	die_1.mesh = bmesh
-	die_1.material_override = mat
-	die_1.position = Vector3(-0.65, 0.72, 2.35)
-	dice_root.add_child(die_1)
-
-	die_2 = MeshInstance3D.new()
-	die_2.mesh = bmesh
-	die_2.material_override = mat
-	die_2.position = Vector3(0.65, 0.72, 2.35)
-	dice_root.add_child(die_2)
-
-	die_speed = MeshInstance3D.new()
-	die_speed.mesh = bmesh
-	die_speed.material_override = _mat(Color("#F59E0B"), 0.2, 0.45)
-	die_speed.position = Vector3(0.0, 0.72, 3.15)
-	die_speed.visible = false
-	dice_root.add_child(die_speed)
-
-func set_dice_skin(skin_id: String) -> void:
-	_build_dice(skin_id)
-
-func _make_dice_material(skin: Dictionary) -> StandardMaterial3D:
-	var img := Image.create(128, 128, false, Image.FORMAT_RGBA8)
-	var base: Color = skin["base"]
-	var pip: Color = skin["pip"]
-	img.fill(base)
-	# Kintsugi gold veins if enabled
-	if bool(skin.get("kintsugi", false)):
-		for i in range(128):
-			var x := int(64.0 + sin(float(i) * 0.08) * 28.0)
-			for dx in range(-1, 2):
-				img.set_pixel(clampi(x + dx, 0, 127), i, pip)
-	# Classic 5-pip cluster texture for crisp dice readability
-	for c in [Vector2i(36, 36), Vector2i(92, 36), Vector2i(64, 64), Vector2i(36, 92), Vector2i(92, 92)]:
-		for y in range(-10, 11):
-			for x in range(-10, 11):
-				if x * x + y * y <= 95:
-					img.set_pixel(c.x + x, c.y + y, pip)
-	var tex := ImageTexture.create_from_image(img)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_texture = tex
-	mat.metallic = float(skin["metal"])
-	mat.roughness = float(skin["rough"])
-	mat.clearcoat_enabled = true
-	mat.clearcoat = 0.75
-	return mat
-
-func roll_dice_visual(d1: int, d2: int, speed_face: String, on_done: Callable) -> void:
-	AudioSFX.play("dice_roll", 28)
-	die_speed.visible = (speed_face != "")
-	dice_rolling = true
-	dice_timer = 0.58
-	dice_target_rot1 = Vector3(float(d1) * 1.57, float(d2) * 0.78, 0.0)
-	dice_target_rot2 = Vector3(float(d2) * 1.57, float(d1) * 0.78, 0.0)
-	var tw := create_tween()
-	tw.set_parallel(true)
-	tw.tween_property(die_1, "position:y", 1.95, 0.22).set_ease(Tween.EASE_OUT)
-	tw.tween_property(die_2, "position:y", 2.15, 0.22).set_ease(Tween.EASE_OUT)
-	tw.chain().set_parallel(true)
-	tw.tween_property(die_1, "position:y", 0.72, 0.28).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
-	tw.tween_property(die_2, "position:y", 0.72, 0.28).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
-	tw.chain().tween_callback(func():
-		dice_rolling = false
-		die_1.rotation = dice_target_rot1
-		die_2.rotation = dice_target_rot2
-		on_done.call()
-	)
-
-# ---------------------------------------------------------------------------
-# Camera Controls & Direct Touch / Swipe Input
-# ---------------------------------------------------------------------------
-func cycle_camera_preset() -> String:
-	cam_preset = (cam_preset + 1) % 3
-	if cam_preset == 0:
-		target_pitch = -0.78
-		target_dist = 16.5
-		return "Isometric"
-	elif cam_preset == 1:
-		target_pitch = -0.48
-		target_dist = 13.8
-		return "Tabletop"
-	else:
-		target_pitch = -1.36
-		target_dist = 18.2
-		return "Overhead"
-
-func _process(delta: float) -> void:
-	if lobby_orbit:
-		target_yaw += delta * 0.16
-	cam_yaw = lerpf(cam_yaw, target_yaw, minf(delta * 6.0, 1.0))
-	cam_pitch = lerpf(cam_pitch, target_pitch, minf(delta * 6.0, 1.0))
-	cam_dist = lerpf(cam_dist, target_dist, minf(delta * 6.0, 1.0))
-	_apply_camera_transform(delta)
-
-	if dice_rolling:
-		die_1.rotate_x(delta * 14.0)
-		die_1.rotate_y(delta * 11.0)
-		die_2.rotate_x(-delta * 13.0)
-		die_2.rotate_z(delta * 12.0)
-
-	# Animate living 3D diorama pieces
-	for item in animated_props:
-		var t: String = item["type"]
-		var node: Node3D = item["node"]
-		if not is_instance_valid(node):
-			continue
-		if t == "spin_y":
-			node.rotate_y(delta * float(item["speed"]))
-		elif t == "spin_z":
-			node.rotate_z(delta * float(item["speed"]))
-		elif t == "bob":
-			item["t"] = float(item["t"]) + delta * 1.8
-			node.position.y = float(item["base_y"]) + sin(float(item["t"])) * 0.08
-		elif t == "pulse":
-			item["t"] = float(item["t"]) + delta * 3.0
-			var sc := 1.0 + sin(float(item["t"])) * 0.18
-			node.scale = Vector3(sc, sc, sc)
-		elif t == "perimeter_loop":
-			item["t"] = fmod(float(item["t"]) + delta * float(item["speed"]), 4.0)
-			var u: float = item["t"]
-			var r: float = item["radius"]
-			if u < 1.0:
-				node.position = Vector3(lerpf(-r, r, u), 0, r)
-				node.rotation.y = 0.0
-			elif u < 2.0:
-				node.position = Vector3(r, 0, lerpf(r, -r, u - 1.0))
-				node.rotation.y = PI * 0.5
-			elif u < 3.0:
-				node.position = Vector3(lerpf(r, -r, u - 2.0), 0, -r)
-				node.rotation.y = PI
-			else:
-				node.position = Vector3(-r, 0, lerpf(-r, r, u - 3.0))
-				node.rotation.y = -PI * 0.5
-
-func _apply_camera_transform(_delta: float) -> void:
-	cam_pivot.position = target_focus
-	cam_pivot.rotation = Vector3(cam_pitch, cam_yaw, 0.0)
-	camera.position = Vector3(0, 0, cam_dist)
-
-func _unhandled_input(event: InputEvent) -> void:
-	if lobby_orbit:
-		return
-	if event is InputEventMouseButton:
-		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			target_dist = clampf(target_dist - 1.0, 9.5, 22.0)
-		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			target_dist = clampf(target_dist + 1.0, 9.5, 22.0)
-		elif event.button_index == MOUSE_BUTTON_LEFT:
-			if event.pressed:
-				_dragging = true
-				_drag_start = event.position
-				_drag_total = 0.0
-			else:
-				_dragging = false
-				if _drag_total < 18.0:
-					_handle_board_tap(event.position)
-				elif _drag_total > 75.0 and _is_center_screen(_drag_start):
-					dice_tray_swiped.emit()
-	elif event is InputEventMouseMotion and _dragging:
-		_drag_total += event.relative.length()
-		target_yaw -= event.relative.x * 0.005
-		target_pitch = clampf(target_pitch - event.relative.y * 0.004, -1.42, -0.38)
-
-func _is_center_screen(pos: Vector2) -> bool:
-	var vp := get_viewport().get_visible_rect().size
-	var nx := pos.x / maxf(vp.x, 1.0)
-	var ny := pos.y / maxf(vp.y, 1.0)
-	return nx > 0.25 and nx < 0.75 and ny > 0.25 and ny < 0.85
-
-func _handle_board_tap(screen_pos: Vector2) -> void:
-	var from := camera.project_ray_origin(screen_pos)
-	var dir := camera.project_ray_normal(screen_pos)
-	if absf(dir.y) < 0.001:
-		return
-	var t := -from.y / dir.y
-	if t <= 0.0:
-		return
-	var hit := from + dir * t
-	# Tap inside center diorama -> direct dice roll trigger
-	if absf(hit.x) < 4.5 and absf(hit.z) < 4.5:
-		dice_tray_swiped.emit()
-		return
-	# Find nearest board tile
-	var best_idx := -1
-	var best_d := 1.45
-	for i in range(40):
-		var d := hit.distance_to(tile_positions[i])
-		if d < best_d:
-			best_d = d
-			best_idx = i
-	if best_idx >= 0:
-		tile_clicked.emit(best_idx)
-
-# ---- Primitive PBR Helpers ----
-func _mat(col: Color, rough: float, metal: float, emissive: bool = false) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
+func _make_mat(col: Color, rough: float = 0.45, metal: float = 0.0, tex: Texture2D = null) -> StandardMaterial3D:
+	var m = StandardMaterial3D.new()
 	m.albedo_color = col
 	m.roughness = rough
 	m.metallic = metal
-	if emissive:
-		m.emission_enabled = true
-		m.emission = col
-		m.emission_energy_multiplier = 1.4
+	if tex != null:
+		m.albedo_texture = tex
 	return m
 
-func _make_box(sz: Vector3, col: Color, rough: float, metal: float, emissive: bool = false) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	var mesh := BoxMesh.new()
-	mesh.size = sz
-	mi.mesh = mesh
-	mi.material_override = _mat(col, rough, metal, emissive)
-	return mi
+func _make_pbr_mat(col: Color, rough: float, metal: float, pbr_prefix: String, uv_scale: float = 1.0, fallback_tex: Texture2D = null) -> StandardMaterial3D:
+	var m = StandardMaterial3D.new()
+	m.albedo_color = col
+	m.roughness = rough
+	m.metallic = metal
+	var diff_t: Texture2D = ProceduralArt.get_pbr_tex(pbr_prefix + "_diff.jpg")
+	if diff_t != null:
+		m.albedo_texture = diff_t
+		var nor_t: Texture2D = ProceduralArt.get_pbr_tex(pbr_prefix + "_nor.jpg")
+		if nor_t != null:
+			m.normal_enabled = true
+			m.normal_texture = nor_t
+			m.normal_scale = 0.85
+		var rgh_t: Texture2D = ProceduralArt.get_pbr_tex(pbr_prefix + "_rough.jpg")
+		if rgh_t != null:
+			m.roughness_texture = rgh_t
+		m.uv1_scale = Vector3(uv_scale, uv_scale, uv_scale)
+		m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	elif fallback_tex != null:
+		m.albedo_texture = fallback_tex
+	return m
 
-func _make_cyl(top_r: float, bot_r: float, h: float, col: Color, rough: float, metal: float, emissive: bool = false) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	var mesh := CylinderMesh.new()
-	mesh.top_radius = top_r
-	mesh.bottom_radius = bot_r
-	mesh.height = h
-	mi.mesh = mesh
-	mi.material_override = _mat(col, rough, metal, emissive)
-	return mi
+func build_world(theme_idx: int, location_name: String) -> void:
+	current_theme_idx = clampi(theme_idx, 0, WorldMaps.THEMES.size() - 1)
+	current_location = location_name
+	var theme: Dictionary = WorldMaps.THEMES[current_theme_idx]
+	_clear_node(board_root)
+	_clear_node(city_root)
+	_clear_node(living_root)
+	_clear_node(buildings_root)
+	_clear_node(flags_root)
+	tile_nodes.clear()
+	house_nodes.clear()
+	flag_nodes.clear()
+	train_cars.clear()
+	highway_cars.clear()
+	cloud_nodes.clear()
 
-func _make_sphere(r: float, col: Color, rough: float, metal: float, emissive: bool = false) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	var mesh := SphereMesh.new()
-	mesh.radius = r
-	mesh.height = r * 2.0
-	mi.mesh = mesh
-	mi.material_override = _mat(col, rough, metal, emissive)
-	return mi
+	# Update sky mood for theme
+	if env_node != null and env_node.environment != null and env_node.environment.sky != null:
+		var sm: ProceduralSkyMaterial = env_node.environment.sky.sky_material as ProceduralSkyMaterial
+		if sm != null:
+			sm.sky_top_color = theme["sky"]
+			sm.sky_horizon_color = theme["sky"].lightened(0.32)
+			sm.ground_bottom_color = theme["grass"]
+
+	_build_wooden_board_and_tiles(theme, location_name)
+	_build_center_city(theme)
+	_build_surrounding_living_world(theme)
+
+func _build_wooden_board_and_tiles(theme: Dictionary, location_name: String) -> void:
+	var wood_tex: ImageTexture = ProceduralArt.make_wood_texture(theme["frame"])
+	var wood_mat: StandardMaterial3D = _make_pbr_mat(Color("5A3A24"), 0.48, 0.04, "walnut", 3.5, wood_tex)
+
+	# Carved thick walnut board frame
+	var frame_mesh = MeshInstance3D.new()
+	var fb = BoxMesh.new()
+	fb.size = Vector3(BOARD_HALF * 2.0 + 1.15, 0.72, BOARD_HALF * 2.0 + 1.15)
+	frame_mesh.mesh = fb
+	frame_mesh.material_override = wood_mat
+	frame_mesh.position = Vector3(0.0, -0.38, 0.0)
+	board_root.add_child(frame_mesh)
+
+	# Inner recessed green felt/plaza base
+	var center_slab = MeshInstance3D.new()
+	var csb = BoxMesh.new()
+	csb.size = Vector3((BOARD_HALF - TILE_D) * 2.0 + 0.1, 0.14, (BOARD_HALF - TILE_D) * 2.0 + 0.1)
+	center_slab.mesh = csb
+	var plaza_tex: ImageTexture = ProceduralArt.make_city_plaza_texture()
+	center_slab.material_override = _make_mat(Color.WHITE, 0.78, 0.0, plaza_tex)
+	center_slab.position = Vector3(0.0, -0.02, 0.0)
+	board_root.add_child(center_slab)
+
+	# 40 crisp textured mint-green tiles
+	var spaces: Array = WorldMaps.build_board_spaces(location_name)
+	for i in range(40):
+		var s: Dictionary = spaces[i]
+		var is_corner: bool = (i % 10 == 0)
+		var tw: float = CORNER_SIZE if is_corner else TILE_W
+		var td: float = CORNER_SIZE if is_corner else TILE_D
+		var t_node = MeshInstance3D.new()
+		var pm = PlaneMesh.new()
+		pm.size = Vector2(tw, td)
+		t_node.mesh = pm
+		var tex: ImageTexture = ProceduralArt.make_tile_texture(s, theme["board"])
+		var tmat = StandardMaterial3D.new()
+		tmat.albedo_texture = tex
+		tmat.roughness = 0.78
+		tmat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		t_node.material_override = tmat
+		t_node.position = tile_positions[i] + Vector3(0.0, 0.02, 0.0)
+		t_node.rotation.y = tile_rotations[i]
+		board_root.add_child(t_node)
+		tile_nodes.append(t_node)
+
+func _build_center_city(theme: Dictionary) -> void:
+	var pal: Array = theme["city_palette"]
+	var roof_dark: StandardMaterial3D = _make_mat(Color("454E58"), 0.65)
+	var roof_light: StandardMaterial3D = _make_mat(Color("B8C4D0"), 0.55)
+	var glass_mat: StandardMaterial3D = _make_mat(Color("244A68"), 0.25, 0.18)
+	var emerald_glass: StandardMaterial3D = _make_mat(Color("1E9E6E"), 0.28, 0.15)
+	var trunk_m: StandardMaterial3D = _make_mat(Color("5A3E2B"), 0.85)
+	var leaf_m1: StandardMaterial3D = _make_mat(Color("3E7B2C"), 0.75)
+	var leaf_m2: StandardMaterial3D = _make_mat(Color("529438"), 0.75)
+
+	# Central park fountain + lush miniature park trees
+	var fnt = MeshInstance3D.new()
+	var fc = CylinderMesh.new()
+	fc.top_radius = 0.42
+	fc.bottom_radius = 0.48
+	fc.height = 0.16
+	fnt.mesh = fc
+	fnt.material_override = _make_mat(Color("2E8EB0"), 0.30, 0.05)
+	fnt.position = Vector3(0.0, 0.12, 0.0)
+	city_root.add_child(fnt)
+
+	var park_trees: Array = [
+		[-1.05, -0.95], [1.05, -0.95], [-1.05, 0.95], [1.05, 0.95],
+		[-0.55, -1.15], [0.65, 1.12], [-1.18, 0.15], [1.18, -0.15]
+	]
+	for pt in park_trees:
+		var cr = MeshInstance3D.new()
+		var sp = SphereMesh.new()
+		sp.radius = 0.28
+		cr.mesh = sp
+		cr.material_override = leaf_m1 if (float(pt[0]) < 0.0) else leaf_m2
+		cr.position = Vector3(float(pt[0]), 0.34, float(pt[1]))
+		city_root.add_child(cr)
+
+	# 26 dense, varied Marmalade-style architectural buildings filling the inner board!
+	# Format: [x, z, w, h, d, style_type, color_hex]
+	# style_type: 0=stepped skyscraper, 1=cylindrical glass tower, 2=twin red silos, 3=helipad tower, 4=blue dome hall, 5=terrace shop
+	var bld_specs: Array = [
+		# Top-left quadrant: Coral Helipad + Twin Red Industrial Towers + Stepped Highrises
+		[-3.6, -3.5, 1.25, 2.3, 1.25, 3, "D94B38"],
+		[-1.9, -3.5, 1.30, 2.6, 1.15, 2, "C83E32"],
+		[-0.1, -3.5, 1.25, 2.9, 1.20, 0, "C4B299"],
+		[1.8, -3.6, 1.20, 2.4, 1.15, 5, "D6C048"],
+		[3.5, -3.5, 1.25, 2.8, 1.25, 1, "2CA578"],
+		# Upper-mid row
+		[-3.7, -1.8, 1.15, 2.1, 1.20, 5, "E07E28"],
+		[-1.9, -1.7, 1.35, 3.6, 1.35, 0, "8494A4"],
+		[-0.1, -1.8, 1.25, 3.2, 1.25, 0, "C9B48C"],
+		[1.9, -1.7, 1.25, 3.4, 1.25, 1, "22A06B"],
+		[3.6, -1.8, 1.15, 2.9, 1.15, 1, "1E8A8A"],
+		# Mid-left & mid-right avenues
+		[-3.7, -0.1, 1.15, 2.0, 1.20, 5, "D98A32"],
+		[-2.0, 0.1, 1.25, 2.7, 1.25, 0, "929EA8"],
+		[2.0, -0.1, 1.15, 2.5, 1.15, 1, "B8C6D0"],
+		[3.6, 0.1, 1.15, 2.6, 1.15, 1, "209866"],
+		# Lower-mid row
+		[-3.6, 1.8, 1.15, 1.6, 1.15, 5, "D83E88"],
+		[-2.0, 1.8, 1.10, 1.9, 1.10, 0, "748C9E"],
+		[1.9, 1.8, 1.20, 2.1, 1.20, 3, "8C96A0"],
+		[3.5, 1.9, 1.25, 1.8, 1.25, 4, "2878C8"],
+		# Bottom row
+		[-3.5, 3.5, 1.25, 1.5, 1.15, 5, "6AA4C8"],
+		[-1.8, 3.5, 1.20, 1.7, 1.15, 5, "58B4A0"],
+		[-0.1, 3.5, 1.25, 1.9, 1.15, 0, "A89A82"],
+		[1.7, 3.5, 1.20, 1.7, 1.15, 5, "C46A48"],
+		[3.5, 3.5, 1.20, 1.6, 1.20, 5, "3288C8"],
+	]
+
+	for sp in bld_specs:
+		var bx: float = float(sp[0])
+		var bz: float = float(sp[1])
+		var bw: float = float(sp[2])
+		var bh: float = float(sp[3])
+		var bd: float = float(sp[4])
+		var stype: int = int(sp[5])
+		var col: Color = Color(str(sp[6]))
+
+		if stype == 1:
+			# Sleek cylindrical emerald/glass skyscraper
+			var cyl = MeshInstance3D.new()
+			var cm = CylinderMesh.new()
+			cm.top_radius = bw * 0.46
+			cm.bottom_radius = bw * 0.50
+			cm.height = bh
+			cyl.mesh = cm
+			cyl.material_override = _make_mat(col, 0.30, 0.16)
+			cyl.position = Vector3(bx, bh * 0.5 + 0.05, bz)
+			city_root.add_child(cyl)
+			var crown = MeshInstance3D.new()
+			var crm = CylinderMesh.new()
+			crm.top_radius = bw * 0.28
+			crm.bottom_radius = bw * 0.38
+			crm.height = 0.34
+			crown.mesh = crm
+			crown.material_override = roof_light
+			crown.position = Vector3(bx, bh + 0.20, bz)
+			city_root.add_child(crown)
+		elif stype == 2:
+			# Twin cylindrical red towers (iconic top-left landmark in reference!)
+			for ox in [-0.30, 0.30]:
+				var t1 = MeshInstance3D.new()
+				var tm = CylinderMesh.new()
+				tm.top_radius = 0.28
+				tm.bottom_radius = 0.32
+				tm.height = bh
+				t1.mesh = tm
+				t1.material_override = _make_mat(Color("5A6C7C"), 0.42, 0.12)
+				t1.position = Vector3(bx + ox, bh * 0.5 + 0.05, bz)
+				city_root.add_child(t1)
+				var cap = MeshInstance3D.new()
+				var cp = CylinderMesh.new()
+				cp.top_radius = 0.32
+				cp.bottom_radius = 0.32
+				cp.height = 0.22
+				cap.mesh = cp
+				cap.material_override = _make_mat(col, 0.38, 0.08)
+				cap.position = Vector3(bx + ox, bh + 0.14, bz)
+				city_root.add_child(cap)
+		else:
+			# Main architectural tower body
+			var b = MeshInstance3D.new()
+			var bm = BoxMesh.new()
+			bm.size = Vector3(bw, bh, bd)
+			b.mesh = bm
+			b.material_override = _make_mat(col, 0.46, 0.08)
+			b.position = Vector3(bx, bh * 0.5 + 0.05, bz)
+			city_root.add_child(b)
+
+			# Dark tinted glass window strips
+			var win_rows: int = maxi(2, int(bh * 1.5))
+			for wr in range(win_rows):
+				var wy: float = 0.38 + float(wr) * (bh - 0.50) / float(win_rows)
+				var wb = MeshInstance3D.new()
+				var wm = BoxMesh.new()
+				wm.size = Vector3(bw + 0.03, 0.13, bd + 0.03)
+				wb.mesh = wm
+				wb.material_override = glass_mat
+				wb.position = Vector3(bx, wy, bz)
+				city_root.add_child(wb)
+
+			# Stepped architectural roof + mechanical unit
+			var rcap = MeshInstance3D.new()
+			var rcm = BoxMesh.new()
+			rcm.size = Vector3(bw * 0.78, 0.16, bd * 0.78)
+			rcap.mesh = rcm
+			rcap.material_override = roof_dark
+			rcap.position = Vector3(bx, bh + 0.12, bz)
+			city_root.add_child(rcap)
+
+			if stype == 3:
+				# Crisp Helipad with white ring & H
+				var pad = MeshInstance3D.new()
+				var pc = CylinderMesh.new()
+				pc.top_radius = 0.40
+				pc.bottom_radius = 0.40
+				pc.height = 0.06
+				pad.mesh = pc
+				pad.material_override = _make_mat(Color("D8342C"), 0.42)
+				pad.position = Vector3(bx, bh + 0.22, bz)
+				city_root.add_child(pad)
+				var hbar = MeshInstance3D.new()
+				var hbm = BoxMesh.new()
+				hbm.size = Vector3(0.28, 0.07, 0.08)
+				hbar.mesh = hbm
+				hbar.material_override = _make_mat(Color("F2F6FA"), 0.35)
+				hbar.position = Vector3(bx, bh + 0.24, bz)
+				city_root.add_child(hbar)
+			elif stype == 4:
+				# Iconic Blue Dome Hall
+				var dome = MeshInstance3D.new()
+				var ds = SphereMesh.new()
+				ds.radius = 0.48
+				ds.height = 0.74
+				dome.mesh = ds
+				dome.material_override = _make_mat(Color("1B72C8"), 0.30, 0.18)
+				dome.position = Vector3(bx, bh + 0.22, bz)
+				city_root.add_child(dome)
+
+	# Animated Ferris Wheel
+	var fw_base = Node3D.new()
+	fw_base.position = Vector3(-2.7, 0.06, 2.5)
+	city_root.add_child(fw_base)
+	ferris_wheel = Node3D.new()
+	ferris_wheel.position = Vector3(0.0, 1.15, 0.0)
+	fw_base.add_child(ferris_wheel)
+	var ring = MeshInstance3D.new()
+	var tm = TorusMesh.new()
+	tm.inner_radius = 0.62
+	tm.outer_radius = 0.72
+	ring.mesh = tm
+	ring.rotation_degrees.x = 90.0
+	ring.material_override = _make_mat(Color("D83C74"), 0.35, 0.15)
+	ferris_wheel.add_child(ring)
+	for g in range(8):
+		var ang: float = float(g) * TAU / 8.0
+		var pod = MeshInstance3D.new()
+		var pm = SphereMesh.new()
+		pm.radius = 0.11
+		pod.mesh = pm
+		pod.material_override = _make_mat(pal[g % pal.size()], 0.35)
+		pod.position = Vector3(cos(ang) * 0.67, sin(ang) * 0.67, 0.0)
+		ferris_wheel.add_child(pod)
+
+func _build_surrounding_living_world(theme: Dictionary) -> void:
+	# Wide lush deep meadow ground
+	var ground = MeshInstance3D.new()
+	var gm = PlaneMesh.new()
+	gm.size = Vector2(96.0, 96.0)
+	ground.mesh = gm
+	ground.material_override = _make_pbr_mat(Color("6FA442"), 0.88, 0.0, "grass", 14.0)
+	ground.position = Vector3(0.0, -0.74, 0.0)
+	living_root.add_child(ground)
+
+	# Patchwork farmland fields on the left (just like reference 46947.jpg!)
+	var field_cols: Array[Color] = [Color("5C9436"), Color("78AC44"), Color("4E822C"), Color("86B652"), Color("649A3E")]
+	var field_rects: Array = [
+		[-18.5, -9.5, 9.5, 7.2, 0], [-18.5, -1.8, 9.5, 7.2, 1],
+		[-18.5, 5.8, 9.5, 7.0, 2], [-18.5, 13.0, 9.5, 6.5, 3],
+		[-13.5, -15.5, 8.0, 6.0, 4], [-13.5, 15.2, 8.0, 6.0, 1],
+	]
+	for fr in field_rects:
+		var fl = MeshInstance3D.new()
+		var fm = BoxMesh.new()
+		fm.size = Vector3(float(fr[2]), 0.06, float(fr[3]))
+		fl.mesh = fm
+		fl.material_override = _make_mat(field_cols[int(fr[4])], 0.86)
+		fl.position = Vector3(float(fr[0]), -0.71, float(fr[1]))
+		living_root.add_child(fl)
+
+	# Golden sandy beach + rich turquoise-teal animated ocean on the right (NO whiteout!)
+	var beach = MeshInstance3D.new()
+	var bm = BoxMesh.new()
+	bm.size = Vector3(7.2, 0.14, 58.0)
+	beach.mesh = bm
+	beach.material_override = _make_pbr_mat(Color("DBC592"), 0.86, 0.0, "sand", 6.0)
+	beach.position = Vector3(13.6, -0.70, 0.0)
+	living_root.add_child(beach)
+
+	var ocean = MeshInstance3D.new()
+	var om = PlaneMesh.new()
+	om.size = Vector2(30.0, 76.0)
+	ocean.mesh = om
+	water_mat = ShaderMaterial.new()
+	var sh = Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode specular_disabled;
+uniform vec3 shallow_col : source_color = vec3(0.28, 0.66, 0.68);
+uniform vec3 deep_col : source_color = vec3(0.14, 0.44, 0.54);
+void fragment() {
+	float w1 = sin(UV.y * 22.0 + TIME * 1.8) * 0.018;
+	float w2 = cos(UV.y * 36.0 - TIME * 1.3) * 0.010;
+	float shore = UV.x + w1 + w2;
+	float foam1 = smoothstep(0.085, 0.025, shore);
+	float foam2 = smoothstep(0.145, 0.125, shore) * smoothstep(0.095, 0.115, shore);
+	vec3 col = mix(shallow_col, deep_col, clamp(shore * 1.6, 0.0, 1.0));
+	ALBEDO = mix(col, vec3(0.84, 0.92, 0.94), clamp(foam1 * 0.78 + foam2 * 0.45, 0.0, 0.85));
+	ROUGHNESS = 0.72;
+	METALLIC = 0.0;
+}
+"""
+	water_mat.shader = sh
+	ocean.material_override = water_mat
+	ocean.position = Vector3(26.2, -0.60, 0.0)
+	living_root.add_child(ocean)
+
+	# Multi-lane charcoal highways on LEFT and RIGHT coasts with moving cars
+	var hw_tex: ImageTexture = ProceduralArt.make_highway_texture()
+	var hw_mat: StandardMaterial3D = _make_mat(Color("C8CED4"), 0.84, 0.0, hw_tex)
+	hw_mat.uv1_scale = Vector3(1.0, 14.0, 1.0)
+	for hx in [-11.5, 11.2]:
+		var hw = MeshInstance3D.new()
+		var hlm = BoxMesh.new()
+		hlm.size = Vector3(1.85 if hx < 0.0 else 1.25, 0.10, 50.0)
+		hw.mesh = hlm
+		hw.material_override = hw_mat
+		hw.position = Vector3(hx, -0.67, 0.0)
+		living_root.add_child(hw)
+
+	# Diagonal highway ramp on upper-left
+	var ramp = MeshInstance3D.new()
+	var rmp = BoxMesh.new()
+	rmp.size = Vector3(1.4, 0.11, 14.0)
+	ramp.mesh = rmp
+	ramp.material_override = hw_mat
+	ramp.position = Vector3(-13.8, -0.66, -7.0)
+	ramp.rotation_degrees.y = 22.0
+	living_root.add_child(ramp)
+
+	var car_cols: Array[Color] = [Color("D8322C"), Color("1E78C8"), Color("E6B828"), Color("E8EEF2"), Color("38923E")]
+	for c in range(6):
+		var car = MeshInstance3D.new()
+		var cm = BoxMesh.new()
+		cm.size = Vector3(0.36, 0.20, 0.68)
+		car.mesh = cm
+		car.material_override = _make_mat(car_cols[c % car_cols.size()], 0.32, 0.15)
+		car.position = Vector3(-11.0 if (c % 2 == 0) else -12.0, -0.50, -18.0 + float(c) * 6.5)
+		living_root.add_child(car)
+		highway_cars.append(car)
+
+	# Detailed perimeter railway track with wooden ties & silver rails + miniature train
+	var rail_tex: ImageTexture = ProceduralArt.make_rail_track_texture()
+	var rail_mat: StandardMaterial3D = _make_mat(Color.WHITE, 0.82, 0.08, rail_tex)
+	rail_mat.uv1_scale = Vector3(1.0, 16.0, 1.0)
+	for side in range(4):
+		var rail = MeshInstance3D.new()
+		var rm = BoxMesh.new()
+		if side % 2 == 0:
+			rm.size = Vector3(BOARD_HALF * 2.0 + 2.8, 0.08, 0.68)
+			rail.position = Vector3(0.0, -0.67, (BOARD_HALF + 1.18) * (1.0 if side == 0 else -1.0))
+			rail.rotation_degrees.y = 90.0
+			rm.size = Vector3(0.68, 0.08, BOARD_HALF * 2.0 + 2.8)
+		else:
+			rm.size = Vector3(0.68, 0.08, BOARD_HALF * 2.0 + 2.8)
+			rail.position = Vector3((BOARD_HALF + 1.18) * (1.0 if side == 1 else -1.0), -0.67, 0.0)
+		rail.mesh = rm
+		rail.material_override = rail_mat
+		living_root.add_child(rail)
+
+	for tc in range(4):
+		var tcar = MeshInstance3D.new()
+		var tcm = BoxMesh.new()
+		tcm.size = Vector3(0.46, 0.36, 0.86)
+		tcar.mesh = tcm
+		tcar.material_override = _make_mat(Color("1658A8") if tc == 0 else Color("C8342C"), 0.34, 0.16)
+		living_root.add_child(tcar)
+		train_cars.append(tcar)
+
+	# Dense forest-green tree clusters around farmland & coast (matching reference!)
+	var trunk_mat: StandardMaterial3D = _make_mat(Color("5A3E2B"), 0.88)
+	var leaf_cols: Array[Color] = [Color("3B6E24"), Color("4B842E"), Color("5C9638"), Color("2E5C1C")]
+	var tree_pts: Array = [
+		[-14.2, -10.0], [-13.4, -8.5], [-14.8, -6.2], [-13.6, -3.5], [-14.6, 3.8], [-13.8, 6.2], [-14.2, 9.8],
+		[-9.6, -11.4], [-8.2, -11.8], [-3.2, -11.6], [4.2, -11.5], [9.8, -10.8], [10.4, -9.2],
+		[9.6, -6.4], [10.3, -4.0], [9.8, -1.8], [10.2, 3.2], [9.5, 5.8], [10.4, 8.2],
+		[-9.5, 11.4], [-3.0, 11.8], [5.2, 11.5], [9.8, 10.6]
+	]
+	for ti in range(tree_pts.size()):
+		var tp: Array = tree_pts[ti]
+		var tr = Node3D.new()
+		tr.position = Vector3(float(tp[0]), -0.72, float(tp[1]))
+		var trunk = MeshInstance3D.new()
+		var cy = CylinderMesh.new()
+		cy.top_radius = 0.10
+		cy.bottom_radius = 0.15
+		cy.height = 0.55
+		trunk.mesh = cy
+		trunk.material_override = trunk_mat
+		trunk.position.y = 0.28
+		tr.add_child(trunk)
+		var crown = MeshInstance3D.new()
+		var sp = SphereMesh.new()
+		sp.radius = 0.44 + float(ti % 3) * 0.08
+		crown.mesh = sp
+		crown.material_override = _make_mat(leaf_cols[ti % leaf_cols.size()], 0.78)
+		crown.position.y = 0.78
+		tr.add_child(crown)
+		living_root.add_child(tr)
+
+	# Colorful striped Hot Air Balloon on upper-left (properly scaled!)
+	balloon_node = Node3D.new()
+	balloon_node.position = Vector3(-13.8, 3.8, -4.6)
+	var env_sp = MeshInstance3D.new()
+	var bsp = SphereMesh.new()
+	bsp.radius = 0.92
+	bsp.height = 2.0
+	env_sp.mesh = bsp
+	env_sp.material_override = _make_mat(Color("E85888"), 0.42)
+	balloon_node.add_child(env_sp)
+	var band = MeshInstance3D.new()
+	var btor = TorusMesh.new()
+	btor.inner_radius = 0.76
+	btor.outer_radius = 0.94
+	band.mesh = btor
+	band.material_override = _make_mat(Color("F2C844"), 0.38)
+	balloon_node.add_child(band)
+	var basket = MeshInstance3D.new()
+	var bbx = BoxMesh.new()
+	bbx.size = Vector3(0.32, 0.26, 0.32)
+	basket.mesh = bbx
+	basket.material_override = _make_mat(Color("7A5A46"), 0.80)
+	basket.position.y = -1.32
+	balloon_node.add_child(basket)
+	living_root.add_child(balloon_node)
+
+	# Sleek miniature Red MONOPOLY Blimp (properly scaled so it never blocks UI!)
+	blimp_node = Node3D.new()
+	var hull = MeshInstance3D.new()
+	var hsp = SphereMesh.new()
+	hsp.radius = 0.36
+	hsp.height = 1.45
+	hull.mesh = hsp
+	hull.rotation_degrees.z = 90.0
+	hull.material_override = _make_mat(Color("D8242C"), 0.36, 0.12)
+	blimp_node.add_child(hull)
+	var fin = MeshInstance3D.new()
+	var fm = BoxMesh.new()
+	fm.size = Vector3(0.32, 0.56, 0.05)
+	fin.mesh = fm
+	fin.position = Vector3(-0.62, 0.0, 0.0)
+	fin.material_override = _make_mat(Color("EEF2F6"), 0.38)
+	blimp_node.add_child(fin)
+	living_root.add_child(blimp_node)
+
+	# Soft translucent drifting clouds
+	var cloud_mat = StandardMaterial3D.new()
+	cloud_mat.albedo_color = Color(0.96, 0.98, 1.0, 0.78)
+	cloud_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	cloud_mat.roughness = 0.95
+	var c_pts: Array = [[-14.5, 5.2, 6.5], [13.2, 5.6, -4.5], [12.8, 5.4, 2.2]]
+	for cp in c_pts:
+		var cl = Node3D.new()
+		cl.position = Vector3(float(cp[0]), float(cp[1]), float(cp[2]))
+		for k in range(3):
+			var puff = MeshInstance3D.new()
+			var psp = SphereMesh.new()
+			psp.radius = 0.75 if k == 1 else 0.55
+			puff.mesh = psp
+			puff.material_override = cloud_mat
+			puff.position = Vector3((float(k) - 1.0) * 0.65, 0.0, float(k % 2) * 0.25)
+			cl.add_child(puff)
+		living_root.add_child(cl)
+		cloud_nodes.append(cl)
+
+func build_home_pedestal(token_idx: int, dice_idx: int) -> void:
+	_clear_node(home_pedestal)
+	home_pedestal.position = Vector3(0.0, 5.2, 0.0)
+	# Floating 3D GO tile pedestal matching 47147.mp4 Home Screen!
+	var base = MeshInstance3D.new()
+	var bm = BoxMesh.new()
+	bm.size = Vector3(3.1, 0.28, 3.1)
+	base.mesh = bm
+	base.material_override = _make_mat(Color("222830"), 0.35, 0.25)
+	home_pedestal.add_child(base)
+
+	var go_top = MeshInstance3D.new()
+	var pm = PlaneMesh.new()
+	pm.size = Vector2(2.85, 2.85)
+	go_top.mesh = pm
+	var go_tex: ImageTexture = ProceduralArt.make_tile_texture({"idx": 0, "type": "go", "name": "GO"}, Color("D2EBD7"))
+	var gm = StandardMaterial3D.new()
+	gm.albedo_texture = go_tex
+	gm.roughness = 0.45
+	go_top.material_override = gm
+	go_top.position.y = 0.15
+	home_pedestal.add_child(go_top)
+
+	var tok: Node3D = create_token_mesh(token_idx)
+	tok.position = Vector3(-0.52, 0.18, 0.10)
+	tok.scale = Vector3(1.55, 1.55, 1.55)
+	home_pedestal.add_child(tok)
+
+	var d_mesh: Node3D = create_die_mesh(dice_idx, 5)
+	d_mesh.position = Vector3(0.68, 0.72, 0.15)
+	d_mesh.scale = Vector3(0.85, 0.85, 0.85)
+	d_mesh.rotation_degrees = Vector3(18.0, -28.0, 12.0)
+	home_pedestal.add_child(d_mesh)
+
+func create_token_mesh(token_idx: int) -> Node3D:
+	var spec: Dictionary = WorldMaps.TOKENS[clampi(token_idx, 0, WorldMaps.TOKENS.size() - 1)]
+	var root = Node3D.new()
+	var m1: StandardMaterial3D = _make_mat(spec["primary"], float(spec["rough"]), float(spec["metallic"]))
+	var m2: StandardMaterial3D = _make_mat(spec["accent"], float(spec["rough"]) * 0.8, minf(1.0, float(spec["metallic"]) + 0.15))
+
+	# Sleek beveled base plinth
+	var plinth = MeshInstance3D.new()
+	var pc = CylinderMesh.new()
+	pc.top_radius = 0.34
+	pc.bottom_radius = 0.40
+	pc.height = 0.10
+	plinth.mesh = pc
+	plinth.material_override = m2
+	plinth.position.y = 0.05
+	root.add_child(plinth)
+
+	var tid: String = str(spec["id"])
+	var glb_path: String = "res://assets/models/" + tid + ".glb"
+	if ResourceLoader.exists(glb_path):
+		var glb_res = load(glb_path)
+		if glb_res is PackedScene:
+			var inst: Node = glb_res.instantiate()
+			if inst is Node3D:
+				var m3d: Node3D = inst
+				m3d.position = Vector3(0.0, 0.10, 0.0)
+				m3d.scale = Vector3(0.76, 0.76, 0.76)
+				root.add_child(m3d)
+				return root
+	if tid == "snail":
+		var body = MeshInstance3D.new()
+		var bm = CapsuleMesh.new()
+		bm.radius = 0.18
+		bm.height = 0.62
+		body.mesh = bm
+		body.rotation_degrees.z = 90.0
+		body.position = Vector3(0.0, 0.22, 0.0)
+		body.material_override = m1
+		root.add_child(body)
+		var shell = MeshInstance3D.new()
+		var sm = SphereMesh.new()
+		sm.radius = 0.28
+		shell.mesh = sm
+		shell.position = Vector3(-0.08, 0.42, 0.0)
+		shell.material_override = m2
+		root.add_child(shell)
+	elif tid == "pagoda":
+		for lv in range(3):
+			var tier = MeshInstance3D.new()
+			var tm = CylinderMesh.new()
+			tm.top_radius = 0.14 - float(lv) * 0.025
+			tm.bottom_radius = 0.30 - float(lv) * 0.05
+			tm.height = 0.24
+			tier.mesh = tm
+			tier.position.y = 0.22 + float(lv) * 0.24
+			tier.material_override = m1 if lv % 2 == 0 else m2
+			root.add_child(tier)
+	elif tid == "goblet":
+		var stem = MeshInstance3D.new()
+		var st = CylinderMesh.new()
+		st.top_radius = 0.08
+		st.bottom_radius = 0.22
+		st.height = 0.35
+		stem.mesh = st
+		stem.position.y = 0.25
+		stem.material_override = m2
+		root.add_child(stem)
+		var cup = MeshInstance3D.new()
+		var cp = CylinderMesh.new()
+		cp.top_radius = 0.28
+		cp.bottom_radius = 0.14
+		cp.height = 0.38
+		cup.mesh = cp
+		cup.position.y = 0.58
+		cup.material_override = m1
+		root.add_child(cup)
+	elif tid == "car":
+		var ch = MeshInstance3D.new()
+		var cb = BoxMesh.new()
+		cb.size = Vector3(0.68, 0.22, 0.36)
+		ch.mesh = cb
+		ch.position.y = 0.24
+		ch.material_override = m1
+		root.add_child(ch)
+		var cab = MeshInstance3D.new()
+		var cabm = SphereMesh.new()
+		cabm.radius = 0.18
+		cab.mesh = cabm
+		cab.position = Vector3(-0.06, 0.38, 0.0)
+		cab.material_override = m2
+		root.add_child(cab)
+	else:
+		# Expressive sculpted figurine silhouette (body + head + accent crest)
+		var torso = MeshInstance3D.new()
+		var tm = CapsuleMesh.new()
+		tm.radius = 0.22
+		tm.height = 0.54
+		torso.mesh = tm
+		torso.position.y = 0.38
+		torso.material_override = m1
+		root.add_child(torso)
+		var head = MeshInstance3D.new()
+		var hm = SphereMesh.new()
+		hm.radius = 0.20
+		head.mesh = hm
+		head.position.y = 0.72
+		head.material_override = m1
+		root.add_child(head)
+		var crest = MeshInstance3D.new()
+		var crm = TorusMesh.new()
+		crm.inner_radius = 0.12
+		crm.outer_radius = 0.20
+		crest.mesh = crm
+		crest.position.y = 0.55
+		crest.material_override = m2
+		root.add_child(crest)
+	return root
+
+func create_die_mesh(skin_idx: int, top_val: int = 6) -> Node3D:
+	var skin: Dictionary = WorldMaps.DICE_SKINS[clampi(skin_idx, 0, WorldMaps.DICE_SKINS.size() - 1)]
+	var root = Node3D.new()
+	var body_mat: StandardMaterial3D = _make_mat(skin["body"].lerp(skin["rim"], 0.22), float(skin["rough"]), float(skin["metallic"]))
+	var loaded_glb: bool = false
+	if ResourceLoader.exists("res://assets/models/die_rounded.glb"):
+		var dres = load("res://assets/models/die_rounded.glb")
+		if dres is PackedScene:
+			var dinst: Node = dres.instantiate()
+			if dinst is Node3D:
+				for ch in dinst.get_children():
+					if ch is MeshInstance3D:
+						ch.material_override = body_mat
+				root.add_child(dinst)
+				loaded_glb = true
+	if not loaded_glb:
+		var core = MeshInstance3D.new()
+		var bm = BoxMesh.new()
+		bm.size = Vector3(1.12, 1.12, 1.12)
+		core.mesh = bm
+		core.material_override = body_mat
+		root.add_child(core)
+
+	# 6 inset ornate faces flush on the rounded die faces
+	var face_defs: Array = [
+		[Vector3(0, 0.562, 0), Vector3(0, 0, 0), top_val],
+		[Vector3(0, -0.562, 0), Vector3(180, 0, 0), 7 - top_val],
+		[Vector3(0, 0, 0.562), Vector3(90, 0, 0), (top_val % 6) + 1],
+		[Vector3(0, 0, -0.562), Vector3(-90, 0, 0), ((top_val + 2) % 6) + 1],
+		[Vector3(0.562, 0, 0), Vector3(0, 0, -90), ((top_val + 3) % 6) + 1],
+		[Vector3(-0.562, 0, 0), Vector3(0, 0, 90), ((top_val + 4) % 6) + 1],
+	]
+	for fd in face_defs:
+		var f = MeshInstance3D.new()
+		var pm = PlaneMesh.new()
+		pm.size = Vector2(0.88, 0.88)
+		f.mesh = pm
+		var fmat = StandardMaterial3D.new()
+		fmat.albedo_texture = ProceduralArt.make_dice_face_texture(int(fd[2]), skin)
+		fmat.roughness = float(skin["rough"])
+		fmat.metallic = float(skin["metallic"]) * 0.45
+		fmat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		f.material_override = fmat
+		f.position = fd[0]
+		f.rotation_degrees = fd[1]
+		root.add_child(f)
+	return root
+
+func spawn_player_tokens(players: Array) -> void:
+	_clear_node(tokens_root)
+	token_nodes.clear()
+	for p in players:
+		var tn: Node3D = create_token_mesh(int(p["token_idx"]))
+		tn.position = get_token_slot_pos(int(p["pos"]), int(p["idx"]))
+		tokens_root.add_child(tn)
+		token_nodes.append(tn)
+
+func get_token_slot_pos(tile_idx: int, player_idx: int) -> Vector3:
+	var base: Vector3 = tile_positions[clampi(tile_idx, 0, 39)]
+	var offsets: Array[Vector3] = [
+		Vector3(-0.34, 0.04, -0.28),
+		Vector3(0.34, 0.04, -0.28),
+		Vector3(-0.34, 0.04, 0.28),
+		Vector3(0.34, 0.04, 0.28),
+	]
+	return base + offsets[player_idx % 4]
+
+func animate_token_move(player_idx: int, from_idx: int, to_idx: int, on_done: Callable) -> void:
+	if player_idx < 0 or player_idx >= token_nodes.size():
+		on_done.call()
+		return
+	var tn: Node3D = token_nodes[player_idx]
+	follow_target = tn
+	set_camera_mode("follow")
+	var steps: int = (to_idx - from_idx + 40) % 40
+	if steps == 0:
+		on_done.call()
+		return
+	var tw = create_tween()
+	for s in range(1, steps + 1):
+		var idx: int = (from_idx + s) % 40
+		var dst: Vector3 = get_token_slot_pos(idx, player_idx)
+		var mid: Vector3 = (tn.position if s == 1 else get_token_slot_pos((from_idx + s - 1) % 40, player_idx)).lerp(dst, 0.5) + Vector3(0.0, 0.72, 0.0)
+		tw.tween_property(tn, "position", mid, 0.085).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_callback(func(): AudioSFX.play_sfx("hop", 8))
+		tw.tween_property(tn, "position", dst, 0.085).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.tween_callback(on_done)
+
+func snap_token(player_idx: int, tile_idx: int) -> void:
+	if player_idx >= 0 and player_idx < token_nodes.size():
+		token_nodes[player_idx].position = get_token_slot_pos(tile_idx, player_idx)
+
+func set_tile_owner_flag(tile_idx: int, owner_idx: int) -> void:
+	if flag_nodes.has(tile_idx) and is_instance_valid(flag_nodes[tile_idx]):
+		flag_nodes[tile_idx].queue_free()
+		flag_nodes.erase(tile_idx)
+	if owner_idx < 0:
+		return
+	# Vivid Marmalade colored pennant ribbon sticking out along outer edge of owned tile
+	var fl = MeshInstance3D.new()
+	var bm = BoxMesh.new()
+	bm.size = Vector3(0.95, 0.08, 0.62)
+	fl.mesh = bm
+	fl.material_override = _make_mat(WorldMaps.PLAYER_COLORS[owner_idx % 4], 0.25)
+	var base: Vector3 = tile_positions[tile_idx]
+	var rot_y: float = tile_rotations[tile_idx]
+	var out_dir: Vector3 = Vector3(sin(rot_y), 0.0, cos(rot_y))
+	fl.position = base + out_dir * (TILE_D * 0.5 + 0.34) + Vector3(0.0, 0.06, 0.0)
+	fl.rotation.y = rot_y
+	flags_root.add_child(fl)
+	flag_nodes[tile_idx] = fl
+
+func update_tile_buildings(tile_idx: int, house_count: int, quick_hotels: bool) -> void:
+	if house_nodes.has(tile_idx) and is_instance_valid(house_nodes[tile_idx]):
+		house_nodes[tile_idx].queue_free()
+		house_nodes.erase(tile_idx)
+	if house_count <= 0:
+		return
+	var holder = Node3D.new()
+	var base: Vector3 = tile_positions[tile_idx]
+	var rot_y: float = tile_rotations[tile_idx]
+	var in_dir: Vector3 = Vector3(-sin(rot_y), 0.0, -cos(rot_y))
+	holder.position = base + in_dir * (TILE_D * 0.36) + Vector3(0.0, 0.04, 0.0)
+	holder.rotation.y = rot_y
+	var hotel_lvl: int = 4 if quick_hotels else 5
+	if house_count >= hotel_lvl:
+		var hot = MeshInstance3D.new()
+		var hm = BoxMesh.new()
+		hm.size = Vector3(0.56, 0.44, 0.36)
+		hot.mesh = hm
+		hot.material_override = _make_mat(Color("E51C24"), 0.22, 0.1)
+		hot.position.y = 0.22
+		holder.add_child(hot)
+	else:
+		var gmat: StandardMaterial3D = _make_mat(Color("1EA44B"), 0.28)
+		var start_x: float = -float(house_count - 1) * 0.14
+		for h in range(house_count):
+			var hs = MeshInstance3D.new()
+			var bm = BoxMesh.new()
+			bm.size = Vector3(0.22, 0.26, 0.22)
+			hs.mesh = bm
+			hs.material_override = gmat
+			hs.position = Vector3(start_x + float(h) * 0.28, 0.13, 0.0)
+			holder.add_child(hs)
+	buildings_root.add_child(holder)
+	house_nodes[tile_idx] = holder
+
+func roll_3d_dice(skin_idx: int, d1: int, d2: int, speed_enabled: bool = false, speed_face: String = "") -> void:
+	_clear_node(dice_root)
+	dice_target_v1 = d1
+	dice_target_v2 = d2
+	use_speed_die = speed_enabled
+	dice_target_speed = speed_face
+	die1_node = create_die_mesh(skin_idx, d1)
+	die2_node = create_die_mesh(skin_idx, d2)
+	die1_node.position = Vector3(-1.1, 7.6, 1.5)
+	die2_node.position = Vector3(1.1, 7.6, 1.5)
+	dice_root.add_child(die1_node)
+	dice_root.add_child(die2_node)
+	if speed_enabled:
+		speed_die_node = create_die_mesh(5, 3) # Red speed die
+		speed_die_node.position = Vector3(0.0, 8.2, -0.4)
+		dice_root.add_child(speed_die_node)
+	else:
+		speed_die_node = null
+	dice_rolling = true
+	dice_timer = 0.0
+	set_camera_mode("overview")
+	AudioSFX.play_sfx("dice", 25)
+
+func clear_dice() -> void:
+	_clear_node(dice_root)
+	dice_rolling = false
+
+func set_camera_mode(mode: String) -> void:
+	cam_mode = mode
+	home_pedestal.visible = (mode == "home")
+	if mode == "home":
+		cam_pos_target = Vector3(0.0, 7.2, 6.4)
+		cam_look_target = Vector3(0.0, 5.4, 0.0)
+	elif mode == "preview":
+		cam_pos_target = Vector3(13.8, 12.2, 13.8)
+		cam_look_target = Vector3(-1.2, 0.4, 0.0)
+	elif mode == "intro":
+		intro_t = 0.0
+	elif mode == "overview":
+		cam_pos_target = Vector3(0.0, 23.2, 6.2)
+		cam_look_target = Vector3(0.0, 0.0, 0.4)
+
+func _process(delta: float) -> void:
+	anim_t += delta
+	# Living diorama animations
+	if ferris_wheel != null:
+		ferris_wheel.rotation.z = anim_t * 0.45
+	if blimp_node != null:
+		var ba: float = anim_t * 0.18
+		blimp_node.position = Vector3(cos(ba) * 11.5, 6.2 + sin(anim_t * 0.8) * 0.35, sin(ba) * 11.5)
+		blimp_node.rotation.y = -ba + PI * 0.5
+	if balloon_node != null:
+		balloon_node.position.y = 4.6 + sin(anim_t * 1.1) * 0.55
+		balloon_node.rotation.y = anim_t * 0.25
+	if home_pedestal != null and home_pedestal.visible:
+		home_pedestal.rotation.y = sin(anim_t * 0.65) * 0.38
+		home_pedestal.position.y = 5.2 + sin(anim_t * 1.4) * 0.14
+
+	# Animated highway cars
+	for idx in range(highway_cars.size()):
+		var car: Node3D = highway_cars[idx]
+		var dir: float = 1.0 if (idx % 2 == 0) else -1.0
+		car.position.z += dir * delta * 3.8
+		if car.position.z > 21.0:
+			car.position.z = -21.0
+		elif car.position.z < -21.0:
+			car.position.z = 21.0
+
+	# Animated perimeter train
+	var perim: float = (BOARD_HALF + 1.25) * 2.0
+	for idx in range(train_cars.size()):
+		var d: float = fmod(anim_t * 2.6 - float(idx) * 1.08 + perim * 4.0, perim * 4.0)
+		var r: float = BOARD_HALF + 1.25
+		var p: Vector3 = Vector3.ZERO
+		var ry: float = 0.0
+		if d < perim:
+			p = Vector3(-r + d, -0.42, r)
+			ry = PI * 0.5
+		elif d < perim * 2.0:
+			p = Vector3(r, -0.42, r - (d - perim))
+			ry = 0.0
+		elif d < perim * 3.0:
+			p = Vector3(r - (d - perim * 2.0), -0.42, -r)
+			ry = -PI * 0.5
+		else:
+			p = Vector3(-r, -0.42, -r + (d - perim * 3.0))
+			ry = PI
+		train_cars[idx].position = p
+		train_cars[idx].rotation.y = ry
+
+	# Drifting clouds
+	for idx in range(cloud_nodes.size()):
+		cloud_nodes[idx].position.z += delta * 0.35
+		if cloud_nodes[idx].position.z > 14.0:
+			cloud_nodes[idx].position.z = -14.0
+
+	# 3D Dice tumble & settle animation
+	if dice_rolling:
+		dice_timer += delta
+		var p: float = clampf(dice_timer / 0.85, 0.0, 1.0)
+		var bounce: float = abs(sin(p * PI * 2.5)) * (1.0 - p) * 2.4
+		var y_h: float = lerpf(7.6, 5.2, p) + bounce
+		if die1_node != null:
+			die1_node.position = Vector3(lerpf(-2.4, -1.05, p), y_h, lerpf(3.2, 0.8, p))
+			die1_node.rotation = Vector3((1.0 - p) * 11.0, (1.0 - p) * 8.0, 0.0)
+		if die2_node != null:
+			die2_node.position = Vector3(lerpf(2.4, 1.05, p), y_h, lerpf(3.2, 0.8, p))
+			die2_node.rotation = Vector3((1.0 - p) * -9.0, (1.0 - p) * 10.0, 0.0)
+		if speed_die_node != null:
+			speed_die_node.position = Vector3(0.0, y_h + 0.1, lerpf(4.0, -0.8, p))
+			speed_die_node.rotation = Vector3((1.0 - p) * 12.0, (1.0 - p) * -7.0, 0.0)
+		if dice_timer >= 1.05:
+			dice_rolling = false
+			dice_finished.emit(dice_target_v1, dice_target_v2, dice_target_speed)
+
+	# Smooth camera controller
+	if cam_mode == "intro":
+		intro_t += delta * 0.42
+		var ang: float = lerpf(0.6, TAU + 0.45, clampf(intro_t, 0.0, 1.0))
+		var rad: float = lerpf(16.5, 9.2, clampf(intro_t, 0.0, 1.0))
+		cam_pos_target = Vector3(cos(ang) * rad, lerpf(13.5, 6.2, clampf(intro_t, 0.0, 1.0)), sin(ang) * rad)
+		cam_look_target = Vector3(0.0, 0.8, 0.0).lerp(tile_positions[0], clampf((intro_t - 0.65) * 3.0, 0.0, 1.0))
+	elif cam_mode == "follow" and follow_target != null and is_instance_valid(follow_target):
+		var fp: Vector3 = follow_target.position
+		var dir_out: Vector3 = fp.normalized() if fp.length() > 0.1 else Vector3(0.0, 0.0, 1.0)
+		cam_pos_target = fp + dir_out * 4.8 + Vector3(0.0, 6.8, 0.0)
+		cam_look_target = fp + Vector3(0.0, 0.35, 0.0)
+
+	cam.position = cam.position.lerp(cam_pos_target, clampf(delta * 5.2, 0.0, 1.0))
+	cam_current_look = cam_current_look.lerp(cam_look_target, clampf(delta * 6.5, 0.0, 1.0))
+	cam.look_at(cam_current_look, Vector3.UP)
+
+func pick_tile_at_screen_pos(screen_pos: Vector2) -> int:
+	if cam == null:
+		return -1
+	var ro: Vector3 = cam.project_ray_origin(screen_pos)
+	var rd: Vector3 = cam.project_ray_normal(screen_pos)
+	if abs(rd.y) < 0.001:
+		return -1
+	var t: float = -ro.y / rd.y
+	if t <= 0.0:
+		return -1
+	var hit: Vector3 = ro + rd * t
+	var best_idx: int = -1
+	var best_d: float = 1.45
+	for i in range(40):
+		var d: float = Vector2(hit.x - tile_positions[i].x, hit.z - tile_positions[i].z).length()
+		if d < best_d:
+			best_d = d
+			best_idx = i
+	return best_idx
+
+func project_tile_to_screen(tile_idx: int) -> Vector2:
+	if cam == null or tile_idx < 0 or tile_idx >= tile_positions.size():
+		return Vector2(-999.0, -999.0)
+	var world_pt: Vector3 = tile_positions[tile_idx] + Vector3(0.0, 0.35, 0.0)
+	if cam.is_position_behind(world_pt):
+		return Vector2(-999.0, -999.0)
+	return cam.unproject_position(world_pt)
+
+func show_ready_dice(skin_idx: int) -> void:
+	clear_dice()
+	var d1: Node3D = create_die_mesh(skin_idx, 1)
+	d1.position = Vector3(-1.15, 3.9, 1.05)
+	d1.rotation_degrees = Vector3(24.0, -20.0, 14.0)
+	d1.scale = Vector3(1.38, 1.38, 1.38)
+	dice_root.add_child(d1)
+	var d2: Node3D = create_die_mesh(skin_idx, 3)
+	d2.position = Vector3(1.15, 3.9, 1.05)
+	d2.rotation_degrees = Vector3(-18.0, 26.0, -12.0)
+	d2.scale = Vector3(1.38, 1.38, 1.38)
+	dice_root.add_child(d2)
