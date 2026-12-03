@@ -1,0 +1,88 @@
+{
+  "name": "Build MONOPOLY World Edition APK",
+  "on": {
+    "push": {
+      "branches": [
+        "main",
+        "master"
+      ]
+    },
+    "workflow_dispatch": {}
+  },
+  "permissions": {
+    "contents": "write"
+  },
+  "jobs": {
+    "build-and-release-apk": {
+      "runs-on": "ubuntu-latest",
+      "env": {
+        "GODOT_VERSION": "4.3",
+        "GODOT_RELEASE": "4.3-stable",
+        "ANDROID_COMPILE_SDK": "34",
+        "ANDROID_BUILD_TOOLS": "34.0.0"
+      },
+      "steps": [
+        {
+          "name": "Checkout Repository",
+          "uses": "actions/checkout@v5"
+        },
+        {
+          "name": "Assemble MONOPOLY Project",
+          "shell": "bash",
+          "run": "mkdir -p monopoly_project/scripts monopoly_project/scenes monopoly_project/assets/ui monopoly_project/assets/models monopoly_project/assets/pbr && SRC='.' && if [ -f monopoly_flat.zip ]; then mkdir -p flat_tmp && unzip -oq monopoly_flat.zip -d flat_tmp && SRC='flat_tmp'; elif [ -f monopoly_project.zip ]; then unzip -oq monopoly_project.zip -d monopoly_project && SRC=''; fi && if [ -n \"$SRC\" ]; then cp -f \"$SRC\"/project.godot \"$SRC\"/export_presets.cfg \"$SRC\"/icon.png \"$SRC\"/icon.svg monopoly_project/ 2>/dev/null || true; find \"$SRC\" -maxdepth 1 -name '*.gd' -exec cp -f {} monopoly_project/scripts/ \\;; find \"$SRC\" -maxdepth 1 -name '*.tscn' -exec cp -f {} monopoly_project/scenes/ \\;; find \"$SRC\" -maxdepth 1 -name '*.glb' -exec cp -f {} monopoly_project/assets/models/ \\;; cp -f \"$SRC\"/mr_monopoly.png \"$SRC\"/hero_city.jpg \"$SRC\"/hero_dice.jpg monopoly_project/assets/ui/ 2>/dev/null || true; fi && ls -la monopoly_project monopoly_project/scripts monopoly_project/assets/models"
+        },
+        {
+          "name": "Fetch CC0 PBR Textures and HDRI",
+          "shell": "bash",
+          "run": "UA='MonopolyWorldEdition/4.2'; OUT='monopoly_project/assets/pbr'; HDR=$(curl -fsSL -A \"$UA\" https://api.polyhaven.com/files/qwantani_sunrise_puresky | jq -r '.hdri[\"1k\"].hdr.url // empty' || true); [ -n \"$HDR\" ] && curl -fsSL -A \"$UA\" \"$HDR\" -o \"$OUT/sky_sunny.hdr\" || true; for p in walnut:walnut_veneer asphalt:asphalt_02 grass:grass_ground sand:sand_01; do PRE=${p%%:*}; AID=${p##*:}; J=$(curl -fsSL -A \"$UA\" \"https://api.polyhaven.com/files/$AID\" || true); for m in Diffuse:diff nor_gl:nor Rough:rough; do MK=${m%%:*}; SF=${m##*:}; U=$(printf '%s' \"$J\" | jq -r --arg k \"$MK\" '.[$k][\"1k\"].jpg.url // empty' 2>/dev/null || true); [ -n \"$U\" ] && curl -fsSL -A \"$UA\" \"$U\" -o \"$OUT/${PRE}_${SF}.jpg\" || true; done; done; true"
+        },
+        {
+          "name": "Set up OpenJDK 17",
+          "uses": "actions/setup-java@v5",
+          "with": {
+            "distribution": "temurin",
+            "java-version": "17"
+          }
+        },
+        {
+          "name": "Configure Android SDK and Keystore",
+          "shell": "bash",
+          "run": "SDK_ROOT=\"${ANDROID_SDK_ROOT:-$ANDROID_HOME}\"; [ -z \"$SDK_ROOT\" ] && SDK_ROOT='/usr/local/lib/android/sdk'; echo \"ANDROID_SDK_ROOT=$SDK_ROOT\" >> \"$GITHUB_ENV\"; yes | \"$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager\" --licenses >/dev/null || true; \"$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager\" \"platforms;android-${ANDROID_COMPILE_SDK}\" \"build-tools;${ANDROID_BUILD_TOOLS}\" >/dev/null; mkdir -p \"$HOME/.android\"; [ -f \"$HOME/.android/debug.keystore\" ] || keytool -genkey -v -keystore \"$HOME/.android/debug.keystore\" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug,O=Android,C=US'"
+        },
+        {
+          "name": "Download Godot 4.3 and Templates",
+          "shell": "bash",
+          "run": "mkdir -p godot_bin \"$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable\" && curl -fSL \"https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_linux.x86_64.zip\" -o godot.zip && unzip -q godot.zip -d godot_bin && chmod +x godot_bin/Godot_v${GODOT_RELEASE}_linux.x86_64 && curl -fSL \"https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_export_templates.tpz\" -o templates.tpz && unzip -q templates.tpz -d templates_tmp && mv templates_tmp/templates/* \"$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/\""
+        },
+        {
+          "name": "Configure Godot Android Settings",
+          "shell": "bash",
+          "run": "mkdir -p \"$HOME/.config/godot\" && printf '[gd_resource type=\"EditorSettings\" format=3]\\n\\n[resource]\\nexport/android/android_sdk_path = \"%s\"\\nexport/android/debug_keystore = \"%s/.android/debug.keystore\"\\nexport/android/debug_keystore_user = \"androiddebugkey\"\\nexport/android/debug_keystore_pass = \"android\"\\n' \"$ANDROID_SDK_ROOT\" \"$HOME\" > \"$HOME/.config/godot/editor_settings-4.3.tres\""
+        },
+        {
+          "name": "Import and Export v4.2 APK",
+          "shell": "bash",
+          "run": "cd monopoly_project && ../godot_bin/Godot_v${GODOT_RELEASE}_linux.x86_64 --headless --import || true; mkdir -p ../dist && ../godot_bin/Godot_v${GODOT_RELEASE}_linux.x86_64 --headless --export-debug Android ../dist/MonopolyWorldEdition-v4.2-arm64.apk && ls -lh ../dist/MonopolyWorldEdition-v4.2-arm64.apk"
+        },
+        {
+          "name": "Upload APK Build Artifact",
+          "uses": "actions/upload-artifact@v6",
+          "with": {
+            "name": "MonopolyWorldEdition-v4.2-APK",
+            "path": "dist/MonopolyWorldEdition-v4.2-arm64.apk"
+          }
+        },
+        {
+          "name": "Publish GitHub Release with APK",
+          "uses": "softprops/action-gh-release@v2",
+          "with": {
+            "tag_name": "v4.2.${{ github.run_number }}",
+            "name": "MONOPOLY World Edition v4.2.${{ github.run_number }}",
+            "body": "Automated Godot 4.3+ Mobile Vulkan PBR Android APK build (arm64-v8a, automatic sensor_landscape).",
+            "files": "dist/MonopolyWorldEdition-v4.2-arm64.apk"
+          }
+        }
+      ]
+    }
+  }
+}
